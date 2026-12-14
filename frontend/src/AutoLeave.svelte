@@ -206,7 +206,7 @@
       Qualifications only. Played results stay fixed. Surrogate matches affect
       alliance outcomes but do not count toward this team's ranking score. The
       two scenarios use this action model for a fair comparison; their
-      current-rate result can differ from the shared forecast.
+      current-rate result can differ from the baseline forecast.
     </p>
     {#if message}<p role="status" class="progress-message">{message}</p>{/if}
     {#if running}<button

@@ -1,4 +1,4 @@
-"""Prepare a static demo, or package a frozen forecast for the event browser."""
+"""Prepare static forecast inputs for the event browser."""
 
 import argparse
 import hashlib
@@ -84,29 +84,20 @@ def build_engine(output=OUTPUT):
     return engine
 
 
-def publish_event(
-    metadata, snapshot, forecast, engine, *, revision=None, output=OUTPUT, previous=None, computed_at=None
-):
-    if set(forecast["teams"]) != {str(team) for team in snapshot.field.predicted}:
-        raise ValueError("result teams must match snapshot teams")
+def publish_event(metadata, snapshot, engine, *, output=OUTPUT, previous=None):
     source_hash = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
     frozen = snapshot.model_copy(update={"season_prior": None})
     document = {
         **metadata,
         **engine,
-        "source_revision": revision,
+        "source_revision": None,
         "source_snapshot_sha256": source_hash,
         "snapshot": frozen.model_dump(mode="json"),
-        "forecast": forecast,
     }
     if previous and {k: v for k, v in previous.items() if k != "published_at"} == document:
         document["published_at"] = previous["published_at"]
     else:
-        document["published_at"] = (
-            datetime.fromisoformat(computed_at).replace(tzinfo=UTC).isoformat()
-            if computed_at
-            else datetime.now(UTC).isoformat()
-        )
+        document["published_at"] = datetime.now(UTC).isoformat()
     data = json.dumps(document, allow_nan=False).encode()
     filename = f"event-{hashlib.sha256(data).hexdigest()}.json"
     (output / filename).write_bytes(data)
@@ -115,7 +106,7 @@ def publish_event(
         "forecast_url": f"/generated/{filename}",
         "status": "complete",
         "published_at": document["published_at"],
-        "source_revision": revision,
+        "source_revision": document["source_revision"],
         "played": sum(frozen.progress.played) if frozen.progress else 0,
         "scheduled": len(frozen.schedule.stations) if frozen.schedule else None,
     }
@@ -124,28 +115,14 @@ def publish_event(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", type=Path, help="Defaults to the synthetic fixture")
-    parser.add_argument("--result", type=Path, help="Completed Worker report; otherwise compute locally")
     parser.add_argument("--name", default="Sample qualifier")
     parser.add_argument("--label", default="Synthetic demonstration · sample teams and model coefficients")
     args = parser.parse_args()
-    if args.result and not args.snapshot:
-        parser.error("--result requires --snapshot")
     engine = build_engine()
-    from forecast import advance
     from snapshot import EventSnapshot
 
     path = args.snapshot or REPO / "worker" / "fixtures" / "forecast.json"
     snapshot = EventSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
-    if args.result:
-        report = json.loads(args.result.read_text(encoding="utf-8"))
-    else:
-        checkpoint = None
-        while True:
-            checkpoint, report = advance(snapshot, checkpoint)
-            if report["status"] != "running":
-                break
-    if report.get("status") != "complete" or not report.get("result"):
-        parser.error("a completed forecast is required for publication")
     metadata = {
         "code": "DEMO",
         "season": snapshot.rule_pack.season,
@@ -159,7 +136,7 @@ def main():
         "source_url": None,
         "teams": {str(team): f"Team {team}" for team in snapshot.field.predicted},
     }
-    event = publish_event(metadata, snapshot, report["result"], engine)
+    event = publish_event(metadata, snapshot, engine)
     write_catalog(
         {
             "season": snapshot.rule_pack.season,
@@ -169,7 +146,7 @@ def main():
             "events": [event],
         },
     )
-    print(f"Published {args.name}: {len(snapshot.field.predicted)} teams, {report['result']['iterations']} iterations")
+    print(f"Published forecast inputs for {args.name}: {len(snapshot.field.predicted)} teams")
 
 
 if __name__ == "__main__":

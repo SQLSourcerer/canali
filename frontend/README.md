@@ -1,14 +1,12 @@
 # Canali frontend
 
-Vite + Svelte 5, served entirely as static assets. Public requests do not invoke computation Workers or D1. The event
-page reads a published forecast and snapshot; custom scenarios run on the visitor's device. Each region's season page lists competitions
-from FIRST, with dates, venues, event filters and forecast availability. Stable URLs use `/seasons/2025/USPA` and
-`/events/2025/USPAHAQ1`. A custom scenario loads Pyodide in a module
-Web Worker and runs the same Python simulator on the visitor's device.
+Vite + Svelte 5, served as static assets. The app loads a prepared event snapshot and runs the baseline
+automatically in a Pyodide Web Worker on the visitor's device. Custom scenarios use the same Python
+simulator. Each region's season page lists FIRST competitions with dates, venues, filters, and forecast
+input availability. Stable URLs use `/seasons/2025/USPA` and `/events/2025/USPAHAQ1`.
 
-The event header identifies the loaded forecast by its last included official match, or by alliance selection before
-playoffs begin. Publication time is secondary. This describes the loaded snapshot, including while a newer
-publication is available.
+The event header identifies the input snapshot by the last included official match or by alliance selection
+before playoffs begin. The timestamp records when those inputs were published.
 
 ## Run locally
 
@@ -25,120 +23,61 @@ Open the local address printed by Vite. The default event has synthetic team num
 published progress, visibly labeled as demonstration data. It is not a calibrated prediction of a real event.
 The root Python environment needs the existing project dependencies. Use Node.js 22.18 or later.
 
-## Publish from D1
+## Publish forecast inputs
 
-The native publisher fetches public competition metadata from FIRST and reads forecasts through the private Worker's
-authenticated `/forecasts/{season}-{code}/export` route. FIRST credentials remain in the existing warehouse settings.
-Set the benchmark token in the command terminal, using the same value as the Worker's secret. Hosted export also
-requires a Cloudflare Access service token authorized for the backend:
+The publisher reads event metadata and rosters from FIRST and validates prepared snapshots from local disk.
+By default it reads `var/worker-forecast/<season>-<event-code>/snapshot.json`. Use `--snapshots` to select a
+different directory. The local assembler writes this format before any simulation step. See the
+[local assembly instructions](../worker/README.md). The publication label records model assumptions and
+historical cutoffs.
 
 ```powershell
-$env:CANALI_BENCHMARK_TOKEN = Read-Host 'Benchmark token' -MaskInput
-$env:CANALI_ACCESS_CLIENT_ID = Read-Host 'Access client ID'
-$env:CANALI_ACCESS_CLIENT_SECRET = Read-Host 'Access client secret' -MaskInput
-uv run python frontend/publish.py 2025 --region USPA --base-url https://canali-benchmark.mjhanson.workers.dev --label "Historical replay · demo models, uniform priors, no advancement assumptions"
+uv run python frontend/publish.py 2025 --region USPA --label "Historical replay · demo models, uniform priors, no advancement assumptions"
 ```
 
-For local D1, use a loopback `--base-url`, such as `http://127.0.0.1:8787`. The token is unnecessary with the default
-local Worker, and local requests never receive hosted credentials. The Access pair can instead be stored in the
-ignored `worker/.dev.vars.access.json` file described in the [backend setup](../worker/README.md#cloudflare-access).
-The publisher does not ingest matches, rate events, assemble snapshots or start simulations; those
-inputs and completed results must already be in D1. Simulations can run in the Worker or through the
-[native runner](../worker/README.md#compute-locally-and-publish-to-hosted-d1), which uploads local results to D1.
-The publication label is required so provisional model assumptions and historical cutoffs stay visible.
-
-The export query joins each input to its matching revision and engine checkpoint in one D1 statement, with the same
-season-revision guards used by result reads. Running or exhausted runs expose status without a publishable snapshot.
-The publisher validates the local engine version, snapshot, result roster and FIRST team roster, then publishes team
-names with the frozen inputs and forecast. It records the source revision and snapshot hash. Missing forecasts remain
-listed as not published; a source or engine correction removes them from the next catalog until recomputed.
-The same static publication is used by Vite previews and the hosted site.
-
-`public/generated/catalogs/{season}/{region}.json` points to content-addressed event JSON and engine TAR files.
-`public/generated/index.json` lists the available season/region catalogs and their event codes so direct event URLs
-can find the correct catalog without assuming that the event code starts with its region. The index changes only
-when catalog membership changes. Existing catalogs for other regions and seasons remain available.
-Each regional catalog is replaced
-only after the export succeeds; authentication, engine or roster failures leave the existing catalog intact. Immutable
-asset URLs keep a browser's custom simulation tied to the published forecast it loaded. Re-exporting never recomputes
-the Monte Carlo. Old hashed assets can be removed from the local generated directory when no retained catalog uses
-them. The publisher includes non-advancement events, league meets and tournaments, qualifiers, super qualifiers,
-championships, FIRST Championship divisions, premier events and off-season events, excluding kickoffs.
-Repeat `--region` to publish several regions in one cycle, for example `--region USPA --region USNJ`.
+Each regional catalog points to content-addressed input JSON and engine archives. Event JSON contains the
+snapshot and team names. Events without a prepared snapshot remain listed with unavailable inputs.
+The index maps season/region catalogs and event codes so direct event URLs can find the right region.
+Re-exporting identical inputs preserves the event URL and timestamp. A failed roster check or invalid
+snapshot preserves the previous catalog. Repeat `--region` to publish several regions.
 
 ## Automatic static publication
 
-The application and forecast data have separate Cloudflare Static Assets deployments: `canali-frontend` serves
-the compiled application, and `canali-data` serves the index, regional catalogs, snapshots and simulation engines.
-Both have no request handler or backend bindings. Public reads invoke neither Python Workers nor D1.
-The data host permits cross-origin reads of these public assets; no credentials accompany browser data requests.
-
-Run the native publisher on the same always-on host as the importer. From the repository root, with FIRST
-credentials, backend Access/bearer credentials and Cloudflare deployment
-credentials available to that process:
+`canali-frontend` serves the app and `canali-data` serves the catalog, input snapshots, and engines. Browser
+reads use static assets without invoking a computation Worker or D1. To publish updated local snapshots,
+run the publisher with FIRST and Cloudflare deployment credentials:
 
 ```powershell
-uv run python frontend/publish.py 2025 --region USPA --base-url https://canali-benchmark.mjhanson.workers.dev --label "Historical replay · demo models, uniform priors, no advancement assumptions" --watch --deploy --interval-s 60
+uv run python frontend/publish.py 2025 --region USPA --label "Historical replay · demo models, uniform priors, no advancement assumptions" --watch --deploy --interval-s 60
 ```
 
-Each cycle exports all current forecasts into a staging asset set, coalescing changes across events. Unchanged event
-documents keep their timestamps and hashed URLs, and an unchanged catalog keeps its bytes and modification time.
-Publication timestamps use computation time when available. The publisher deploys only the data asset set when
-its content changes, using `data.wrangler.toml`. It does not read `dist/`, build client code, deploy the application,
-or rerun Monte Carlo. Changes across all requested regions are coalesced into one atomic data deployment.
+The publisher coalesces changes across regions into one data deployment and skips unchanged cycles.
+`--deploy` alone runs one cycle. `--watch` alone refreshes `public/generated/` for local use. Keep the staging
+assets and deployment marker together in `var/forecast-publication/`, and use one staging directory for each
+deployment. Older content-addressed assets let open pages keep using the inputs they loaded.
 
-`var/forecast-publication/site/` retains published snapshots and engine archives so cached catalogs and open pages can
-resolve older URLs. `deployed.json` records only the last successful deployment. Failed source reads, validation or
-deployments leave the hosted publication available. Consecutive failed cycles use exponential backoff: with the
-default interval, waits are approximately 1, 2, 4, 8, 16, then at most 30 minutes. Jitter varies waits between 80%
-and 100% of each delay, never below the normal polling interval. A configured interval longer than 30 minutes is
-also respected. An HTTP `Retry-After` response from the backend can extend the wait, whether expressed as seconds
-or an HTTP date. A successful cycle, including an unchanged publication, resets the failure count.
+Failed cycles leave the hosted publication available. The publisher holds a process lock and backs off from
+one minute up to 30 minutes by default, with jitter. It honors longer configured intervals and HTTP
+`Retry-After` hints. The next permitted attempt is saved in `var/forecast-publication/retry.json` across
+restarts. A successful cycle clears the cooldown. The FIRST client also retains its bounded request retries.
 
-`var/forecast-publication/retry.json` persists the failure count and next allowed attempt across process restarts.
-A one-shot invocation during that cooldown logs that publication is deferred and exits without fetching or deploying;
-a failed one-shot invocation records the cooldown and exits with an error. Keep this file with the staging directory
-and deployment marker. After fixing a failure, an operator can remove `retry.json` to request an immediate attempt.
-The FIRST client retains its existing bounded request retries; the publication backoff follows a failed cycle.
-Publication retries do not start or retry simulations.
-
-An OS file lock permits one
-publisher at a time and releases automatically when the process exits. The interval starts after a cycle finishes;
-cycles do not overlap. Use a process supervisor to restart the publisher after a host or process failure.
-
-`--deploy` without `--watch` performs one export and deploys only if changed, suitable for an external scheduler.
-`--watch` without `--deploy` repeatedly exports into `public/generated/` for local use. Stop a watcher with Ctrl+C.
-Keep the staging directory and deployment marker together between runs, including when publishing another region.
-Use the same host and staging directory for every publisher targeting `canali-data`: separate staging directories
-would replace each other's region catalogs. After changing the engine, restart the publisher with sources matching
-the backend; older snapshots retain their corresponding engine archives. Client-only changes need only an application
-deployment. Apply all backend migrations, including
-`0007_forecast_timestamps.sql`, before deploying the updated computation backend.
-
-The browser reads `/generated/index.json` on page load and selects the catalog for the URL's season and region.
-The root page uses Pennsylvania in the latest available season when present, otherwise that season's first region.
-The browser revalidates only that regional catalog every 60 seconds while visible and when returning to
-the tab. `Cache-Control: no-cache` permits the browser to use its cached catalog after an ETag/Last-Modified check.
-Content-addressed snapshots and engines use long-lived immutable caching. The season page refreshes its listings;
-an event page offers **Load update** when its snapshot URL changes or the forecast is withdrawn. The current snapshot,
-custom results and running scenario remain untouched until the visitor chooses to reload. Failed checks keep the
-loaded publication. Both catalog checks and snapshot downloads stay on the static asset path.
+The browser revalidates its regional catalog every 60 seconds while visible and when returning to the tab.
+An event page offers **Load update** when the catalog points to a new snapshot. Reloading runs a fresh
+baseline for the new inputs. Until then, the current baseline and custom results stay tied to their snapshot.
 
 ## Prepare a standalone demonstration
 
-The exporter can use a frozen snapshot and its completed Worker report, such as the files produced by
-`worker/assemble_forecast.py --run`. From the repository root:
+The exporter accepts a frozen snapshot such as the one produced by `worker/assemble_forecast.py`. From
+the repository root:
 
 ```powershell
-uv run python frontend/prepare.py --snapshot var/worker-forecast/2025-USNJCMPPKWY/snapshot.json --result var/worker-forecast/2025-USNJCMPPKWY/result.json --name "Parkway Division" --label "Historical replay · sample model coefficients"
+uv run python frontend/prepare.py --snapshot var/worker-forecast/2025-USNJCMPPKWY/snapshot.json --name "Parkway Division" --label "Historical replay · sample model coefficients"
 ```
 
-Provide the report for that exact snapshot; the exporter validates the snapshot and checks that result teams match,
-but the current Worker report does not carry a snapshot hash. Omitting `--result` computes a matching result natively.
-Keep the label explicit about historical cutoffs and provisional or demonstration models. The exporter clears the
-snapshot's local season-revision dependency, bundles only the simulator and rule-pack modules, and writes
-`public/generated/index.json`, a regional catalog and content-addressed event/engine assets. Generated assets are ignored by Git. Rebuild them when Python sources
-or published inputs change; the archive hash prevents silently running a different engine against a cached snapshot.
+The exporter validates the snapshot, clears its local season-revision dependency, and bundles the simulator
+and rule-pack modules. The index, catalog, snapshot and engine are written to the ignored
+`public/generated/` directory. Rebuild after changing inputs or Python code. The archive hash ties a snapshot
+to the corresponding simulator.
 
 Engine packaging writes a deterministic, uncompressed `engine-<hash>.tar`. Cloudflare's static `_headers` rule sets
 `Content-Encoding: br` and `Content-Type: application/x-tar`, causing Cloudflare to apply HTTP Brotli compression.
@@ -151,8 +90,11 @@ that supports Brotli HTTP decoding. Deployment checks should verify both the wir
 
 The public deployment is [canali-frontend.mjhanson.workers.dev](https://canali-frontend.mjhanson.workers.dev).
 
-First publish data with `frontend/publish.py --deploy` as described above. Find the resulting `canali-data` URL in
-Wrangler's deployment output. Then build and deploy the application from `frontend/`:
+The [FTC-only Worker preview](#ftc-only-worker-preview) has a separate Wrangler configuration.
+
+For a new installation, publish data with `frontend/publish.py --deploy` and use the resulting data URL.
+For an upgrade from published forecasts, deploy the browser baseline first. It can read the snapshots in
+older event JSON. Then publish the input-only catalogs. Build and deploy the application from `frontend/`:
 
 ```powershell
 npm ci
@@ -171,16 +113,81 @@ and standalone builds use `public/generated/` on the same origin.
 
 The deployment is named `canali-frontend`; it has no request handler, backend binding, D1 binding or credentials.
 Each data deployment publishes its catalogs, snapshots and browser engine files together so their references stay
-consistent, independently of application deployments. Forecasts
-are public; mutation and export HTTP endpoints on the Python backend remain private. No Cloudflare account token,
-benchmark bearer token or FIRST credential belongs in frontend code, Vite environment variables or published JSON.
-The native publisher holds those credentials and its metered work is independent of public visitor traffic.
+consistent, independently of application deployments. Forecast inputs are public. Keep FIRST and Cloudflare
+credentials in the publisher's environment and the poller secrets.
 
-For the first rollout of this layout, publish all desired regions to `canali-data` before deploying the updated
-application. The former combined deployment can keep serving existing visitors during that transition. This layout
-does not read the old single-catalog format. To retain older snapshot URLs on the new data host, copy the previous
-publication's `generated/event-*.json` and `generated/engine-*.tar` files into the new staging directory before its
-first deployment. Do not copy application files or the old catalog. Preserve that staging directory thereafter.
+## FTC-only Worker preview
+
+`ftc-preview.wrangler.toml` serves the frontend build and sends only `/api/ftc/*` through a JavaScript Worker.
+The gateway makes one authenticated request to FIRST on a cache miss and streams the response. It supports the
+season event list, paginated event rosters, qualification and playoff hybrid schedules and score breakdowns, and
+seated alliances. It caches successful responses for five minutes for the event list and 30 seconds for event data.
+Cache hits reduce FIRST traffic within each data center. Each request that reaches the Worker uses the Workers
+request quota. [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/)
+
+To try the gateway locally, build the frontend from this directory. Set `FTC_USERNAME` and `FTC_TOKEN` in the
+preview's local `.dev.vars` file using the FIRST Events API credentials, then run:
+
+```powershell
+npm run build
+node ../worker/node_modules/wrangler/bin/wrangler.js dev --config ftc-preview.wrangler.toml
+Invoke-RestMethod 'http://127.0.0.1:8787/api/ftc/2025/events'
+```
+
+Use a second terminal for the HTTP request. For a hosted preview, set those two values as Wrangler secrets for
+the preview configuration. The browser baseline runs from a prepared snapshot. Applying live FIRST updates
+to the snapshot requires the score breakdowns and rating inputs used by the simulator.
+
+Cloudflare Workers Free allows 100,000 script requests per day and 10 ms of CPU per request. Static assets
+served without invoking the script are free and unlimited. One FTC endpoint polled once per minute for eight
+hours uses 480 Worker requests per tab before browser-cache savings. Polling three endpoints at that cadence
+would use about 100,000 daily requests across just 70 tabs. Measure hosted gateway CPU and request volume before
+putting live refresh on by default. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+[Static Assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
+
+## Live qualification results from R2
+
+`ftc-poller.wrangler.toml` runs a scheduled Worker once per minute for one configured `FTC_EVENT` in
+`season/event-code` format. It reads FIRST's qualification hybrid schedule using the `FTC_USERNAME` and
+`FTC_TOKEN` Worker secrets. Browsers read the resulting public JSON directly from the bucket, bypassing
+the Worker request path.
+
+Under the event prefix, `manifest.json` gives the scheduled match numbers, the available match numbers,
+and any corrections. The first result is stored at `qual/<number>.json`. A corrected result is written to
+`qual/revisions/<number>-<sha256>.json`. The Worker writes match files before updating the manifest.
+The corrections map records the current revision or `null` for a withdrawn result. If FIRST restores the
+original score record, its correction entry is removed. If a match is removed entirely, it disappears from
+the manifest. Unchanged polls preserve the current objects.
+
+The browser reads `manifest.json` on every refresh and fetches new or corrected results in bounded
+batches. While the tab is visible, it refreshes every minute when results change and backs off to two
+and then four minutes after repeated unchanged refreshes. Completed qualifications check the manifest
+every five minutes. Returning to the tab triggers an immediate refresh. The live results appear on the
+event page. The baseline simulation uses the prepared snapshot.
+
+To host the preview:
+
+1. Enable R2 in Cloudflare and create the Standard bucket named in `ftc-poller.wrangler.toml`.
+   Attach a public custom hostname and allow the frontend origin to issue cross-origin GETs.
+   For a functional preview without a custom hostname, enable the bucket's development `r2.dev` URL.
+   The development URL supports direct reads but does not support Cloudflare CDN caching.
+   [Public bucket setup](https://developers.cloudflare.com/r2/buckets/public-buckets/)
+   [R2 CORS setup](https://developers.cloudflare.com/r2/buckets/cors/)
+2. If using a custom hostname, make `/qual/` JSON paths eligible for caching and honor the objects'
+   immutable cache headers for successful responses. Keep 404 responses uncached so clients can retry
+   an advertised result if a read fails. The manifest uses a 15-second browser cache lifetime. Avoid
+   a longer edge TTL for it.
+   [Cache by status code](https://developers.cloudflare.com/cache/how-to/configure-cache-status-code/)
+3. Put the two FIRST secrets in the ignored `.dev.vars` file and set `FTC_EVENT` to an event in the frontend
+   catalog. Deploy from this directory with
+   `node ../worker/node_modules/wrangler/bin/wrangler.js deploy --config ftc-poller.wrangler.toml --secrets-file .dev.vars`.
+   Remove the cron trigger when finished testing a historical event.
+4. Set `VITE_FTC_MATCH_ORIGIN` to the bucket's public HTTPS origin, set the publication origin as usual,
+   and build the frontend. Every event page on that build reads from the bucket automatically.
+
+Verify that the browser fetches no match files before results are available and that the manifest updates
+after a revised result. A hosted test should measure the poller's CPU usage against
+the Workers Free limit. Qualification results are the current test scope.
 
 ## Custom simulations
 
@@ -197,13 +204,12 @@ overall percentage adjustment. It can improve a component whose published rating
 across teams and are included in resets, labels and shared links. They affect the existing score, RP and award models;
 the models are not refitted. Qualification tiebreaker components still use the score model's season-wide proportions.
 
-The custom table shows changes in average rank, captain probability and event-win probability relative to the shared
-forecast. Lower ranks are better; probability changes use percentage points. Editing inputs leaves the last completed
+The custom table shows changes in average rank, captain probability and event-win probability relative to the baseline forecast. Lower ranks are better; probability changes use percentage points. Editing inputs leaves the last completed
 result visible with a notice until another run completes, and its label retains the adjustments used for that run.
 
 "Share these inputs" copies a URL containing the team adjustments and simulation count, with a selectable link if
 clipboard access is unavailable. Links identify the exact source snapshot and simulation engine. Opening one loads
-the inputs for review without downloading Python or starting a run. A link for a changed snapshot or engine is rejected
+the inputs for review after the automatic baseline run. A link for a changed snapshot or engine is rejected
 with an explanation; forecasts remain available for browsing. Links share inputs, not computed results, and may stop
 working after a publication changes. Scenario links are public and contain no credentials.
 
@@ -232,10 +238,10 @@ event forecasts. Its counters and RNG state advance in bounded batches. There is
 backend route. It currently obtains qualification trials through the complete event simulator, which also performs
 an unused baseline playoff; a shared qualification helper would reduce work if larger comparisons become slow.
 
-The Python Worker and browser use the same `snapshot.py`, `forecast.advance` and simulator sources. Python is loaded
-only after the visitor requests a custom simulation. Progress arrives after each bounded batch. Cancel terminates the
+The browser uses the same `snapshot.py`, `forecast.advance` and simulator sources as the local tools. It loads Python
+when the event page opens and shows progress after each bounded batch. Cancel terminates the
 Web Worker, including an in-progress Python call; a later run reloads the runtime. Completed scenarios stay in page
-memory, separate from the shared forecast, and are discarded on reload. Browser memory and speed depend on the device;
+memory and are discarded on reload. Browser memory and speed depend on the device;
 mobile performance is not yet characterized. No cross-origin-isolation headers or shared-memory interrupt support are
 required. Network access is needed for the first runtime download.
 
@@ -251,7 +257,7 @@ It reports expected added points per remaining appearance, paired average qualif
 Monte Carlo standard error. Remaining matches are sorted by Movement RP probability gain and show alliance points,
 Movement RP probability and total RP, including win/tie points. Surrogate appearances are marked and excluded from
 the team's ranking score. Played results remain fixed. For a team with no remaining qualification matches,
-the page disables the comparison and explains why before downloading the simulation runtime.
+the page disables the comparison and explains why.
 
 `auto_leave.py` samples robot LEAVE outcomes explicitly (3 points each). Other robots' probabilities are their
 leave component EPA divided by 3, clipped to 0–1. It estimates alliance BASE outcomes by interpolating between
@@ -264,7 +270,7 @@ Other points use the existing score distribution with leave and base components 
 points are added back. AUTO tiebreaker points use the remaining autonomous share plus sampled LEAVE points;
 BASE is accounted for separately. Other bonus RPs retain their existing models. Every trial shares all other
 outcomes, including random ranking tiebreakers, between the two alternatives. Identical rates give identical
-results. These comparisons use a different action model from the shared forecast, so their current-rate baseline
+results. These comparisons use a different action model from the event baseline, so their current-rate baseline
 can differ from it. They estimate qualification impact only; playoff and alliance-selection probabilities are not
 part of this comparison. Model assumptions can matter more than the displayed sampling error.
 
@@ -294,7 +300,7 @@ checkpoint continuation, candidate-order invariance and invalid requests. Browse
 and partner link round trips and comparison results against the native helper.
 After packaging changes, also compare browser results with the native result for an identical snapshot and seed.
 Route tests distinguish season, event and unknown URLs. Publication tests check deterministic engine bundles,
-matching revisions and rosters, missing forecasts and preservation of the existing catalog on failure. D1 export
+matching rosters, missing snapshots and preservation of the existing catalog on failure. D1 export
 tests reject obsolete inputs, engines and season dependencies, and withhold unfinished snapshots.
 Publication tests cover unchanged exports, deployment deduplication, retry after failure, exclusive publisher locking
 and static-only hosting configuration. Browser helper tests cover cache modes and changed or withdrawn snapshot URLs.

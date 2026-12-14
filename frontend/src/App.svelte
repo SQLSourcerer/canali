@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import EventPage from "./EventPage.svelte";
+  import LiveResults from "./LiveResults.svelte";
   import SeasonPage from "./SeasonPage.svelte";
   import {
     INDEX_URL, CATALOG_REFRESH_MS, readPublication, forecastChanged, publicationUrl, catalogForRoute,
@@ -23,6 +24,7 @@
   let notFound = $state(false);
   let updateAvailable = $state(false);
   let index = $state<PublicationIndex>({ regions: [] });
+  const matchOrigin = import.meta.env.VITE_FTC_MATCH_ORIGIN;
   const seasonUrl = $derived(
     catalog ? `/seasons/${catalog.season}/${catalog.region}` : "/",
   );
@@ -118,6 +120,9 @@
   </nav>
   <span class="header-caption">FIRST TECH CHALLENGE</span>
 </header>
+{#if listing && matchOrigin}
+  <LiveResults origin={matchOrigin} season={listing.season} code={listing.code} />
+{/if}
 {#if updateAvailable}
   <aside class="publication-update" role="status">
     <span>An updated publication is available.{#if event}{" "}Your current scenario is unchanged.{/if}</span>
@@ -151,8 +156,8 @@
     <p class="status-pill">{statusLabel(listing.status)}</p>
     <p>{listing.city} · {listing.venue}</p>
     <p>
-      A forecast has not been published for this event. Check the official
-      source for competition results.
+      Forecast inputs are unavailable for this event. Check the official source
+      for competition results.
     </p>
     <div class="event-links">
       <a href={seasonUrl}>← All events</a>{#if listing.source_url}<a

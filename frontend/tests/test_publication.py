@@ -6,7 +6,6 @@ import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -17,7 +16,7 @@ from snapshot import EventSnapshot
 ROOT = Path(__file__).parents[2]
 
 
-def test_publication_keeps_matching_revisions_rosters_and_content_addressed_assets(tmp_path):
+def test_publication_requires_only_snapshots_and_keeps_content_addressed_assets(tmp_path):
     engine = build_engine(tmp_path)
     assert build_engine(tmp_path) == engine
     decoded = (tmp_path / Path(engine["engine_url"]).name).read_bytes()
@@ -42,62 +41,50 @@ def test_publication_keeps_matching_revisions_rosters_and_content_addressed_asse
     }
     teams = [{"teamNumber": t, "nameShort": f"Name {t}"} for t in snap.field.predicted]
     first = SimpleNamespace(event_teams=lambda *_: SimpleNamespace(status=200, data={"teams": teams}))
-    packet = {
-        "event": "2025-A",
-        "revision": 7,
-        "engine_version": engine["engine_version"],
-        "status": "complete",
-        "snapshot": snap.model_dump(mode="json"),
-        "forecast": {"iterations": 1000, "teams": {str(t): {} for t in snap.field.predicted}},
-    }
+    snapshots = tmp_path / "snapshots"
+    source = snapshots / "2025-A" / "snapshot.json"
+    source.parent.mkdir(parents=True)
+    source.write_text(snap.model_dump_json())
 
-    def serve(request):
-        return httpx.Response(200 if request.url.path.endswith("2025-A/export") else 404, json=packet)
+    def publish(events):
+        return export_catalog(
+            events,
+            2025,
+            region="USPA",
+            label="Historical demo",
+            first=first,
+            snapshots=snapshots,
+            engine=engine,
+            output=tmp_path,
+        )
 
-    with httpx.Client(base_url="http://localhost", transport=httpx.MockTransport(serve)) as worker:
-
-        def publish(events):
-            return export_catalog(
-                events,
-                2025,
-                region="USPA",
-                label="Historical demo",
-                first=first,
-                worker=worker,
-                engine=engine,
-                output=tmp_path,
-            )
-
-        catalog = publish([event, {**event, "code": "B"}, {**event, "code": "BR", "regionCode": "BR"}])
-        region_path = catalog_path(tmp_path, 2025, "USPA")
-        index_before = (tmp_path / "index.json").read_bytes()
-        assert len(catalog["events"]) == 2
-        assert catalog["events"][1]["forecast_url"] is None
-        doc = json.loads((tmp_path / Path(catalog["events"][0]["forecast_url"]).name).read_text())
-        assert doc["source_revision"] == 7 and doc["teams"]["1"] == "Name 1"
-        assert doc["snapshot"]["season_prior"] is None
-        before = region_path.read_bytes()
-        before_time = region_path.stat().st_mtime_ns
-        assert publish([event, {**event, "code": "B"}, {**event, "code": "BR", "regionCode": "BR"}]) == catalog
-        assert region_path.read_bytes() == before
-        assert region_path.stat().st_mtime_ns == before_time
-        packet["revision"] = 8
-        updated = publish([event, {**event, "code": "B"}])
-        assert (tmp_path / "index.json").read_bytes() == index_before
-        assert updated["events"][0]["forecast_url"] != catalog["events"][0]["forecast_url"]
-        assert (tmp_path / Path(catalog["events"][0]["forecast_url"]).name).exists()
-        before = region_path.read_bytes()
-        packet["engine_version"] = "obsolete"
-        with pytest.raises(ValueError, match="engine differs"):
-            publish([event])
-        assert region_path.read_bytes() == before
-        packet["engine_version"] = engine["engine_version"]
-        teams.pop()
-        with pytest.raises(ValueError, match="roster differs"):
-            publish([event])
-        assert region_path.read_bytes() == before
-        with pytest.raises(ValueError, match="no matching"):
-            publish([])
+    events = [event, {**event, "code": "B"}, {**event, "code": "BR", "regionCode": "BR"}]
+    catalog = publish(events)
+    region_path = catalog_path(tmp_path, 2025, "USPA")
+    index_before = (tmp_path / "index.json").read_bytes()
+    assert len(catalog["events"]) == 2
+    assert catalog["events"][1]["forecast_url"] is None
+    doc = json.loads((tmp_path / Path(catalog["events"][0]["forecast_url"]).name).read_text())
+    assert doc["teams"]["1"] == "Name 1"
+    assert doc["snapshot"]["season_prior"] is None
+    assert "forecast" not in doc
+    before = region_path.read_bytes()
+    before_time = region_path.stat().st_mtime_ns
+    assert publish(events) == catalog
+    assert region_path.read_bytes() == before
+    assert region_path.stat().st_mtime_ns == before_time
+    source.write_text(snap.model_copy(update={"seed": snap.seed + 1}).model_dump_json())
+    updated = publish(events)
+    assert (tmp_path / "index.json").read_bytes() == index_before
+    assert updated["events"][0]["forecast_url"] != catalog["events"][0]["forecast_url"]
+    assert (tmp_path / Path(catalog["events"][0]["forecast_url"]).name).exists()
+    before = region_path.read_bytes()
+    teams.pop()
+    with pytest.raises(ValueError, match="roster differs"):
+        publish([event])
+    assert region_path.read_bytes() == before
+    with pytest.raises(ValueError, match="no matching"):
+        publish([])
 
 
 def test_region_and_season_publication_preserves_other_catalogs_and_indexes_membership(tmp_path):

@@ -1,4 +1,4 @@
-"""Export a region's FIRST catalog and matching D1 forecasts into static assets."""
+"""Publish a region's FIRST catalog and prepared forecast inputs as static assets."""
 
 import argparse
 import json
@@ -14,11 +14,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
-from prepare import OUTPUT, build_engine, catalog_path, publish_event, write_catalog, write_json
+from prepare import OUTPUT, REPO, build_engine, catalog_path, publish_event, write_catalog, write_json
 from static_publish import STATE, deploy_if_changed, prepare_site, publication_lock
-
-sys.path.append(str(Path(__file__).resolve().parents[1] / "worker"))
-from remote_access import request_headers
 
 EVENT_TYPES = {
     "0": "Non-Advancement",
@@ -74,7 +71,7 @@ def metadata_for(event, season, label):
     }
 
 
-def export_catalog(events, season, *, region, label, first, worker, engine, output=OUTPUT):
+def export_catalog(events, season, *, region, label, first, snapshots, engine, output=OUTPUT):
     from snapshot import EventSnapshot
 
     path = catalog_path(output, season, region)
@@ -85,20 +82,14 @@ def export_catalog(events, season, *, region, label, first, worker, engine, outp
         if event.get("regionCode") != region or str(event["type"]) not in EVENT_TYPES:
             continue
         metadata = metadata_for(event, season, label)
-        response = worker.get(f"/forecasts/{season}-{event['code']}/export")
-        if response.status_code == 404:
+        code = event["code"]
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,50}", code) is None:
+            raise ValueError("invalid FIRST event code")
+        snapshot_path = snapshots / f"{season}-{code}" / "snapshot.json"
+        if not snapshot_path.is_file():
             catalog.append({**metadata, "status": "unpublished", "forecast_url": None})
             continue
-        response.raise_for_status()
-        packet = response.json()
-        if packet["event"] != f"{season}-{event['code']}":
-            raise ValueError("export event differs from catalog")
-        if packet["engine_version"] != engine["engine_version"]:
-            raise ValueError("deployed engine differs from local sources; deploy matching sources before publication")
-        if packet["status"] != "complete":
-            catalog.append({**metadata, "status": packet["status"], "forecast_url": None})
-            continue
-        snapshot = EventSnapshot.model_validate(packet["snapshot"])
+        snapshot = EventSnapshot.model_validate_json(snapshot_path.read_bytes())
         if snapshot.rule_pack.season != season:
             raise ValueError("forecast season differs from catalog")
         roster = first.event_teams(season, event["code"])
@@ -116,12 +107,9 @@ def export_catalog(events, season, *, region, label, first, worker, engine, outp
             publish_event(
                 {**metadata, "teams": names},
                 snapshot,
-                packet["forecast"],
                 engine,
-                revision=packet["revision"],
                 output=output,
                 previous=previous_document,
-                computed_at=packet.get("computed_at"),
             )
         )
     if not catalog:
@@ -144,18 +132,12 @@ def export_catalog(events, season, *, region, label, first, worker, engine, outp
 def run_publisher(args):
     from warehouse.ingest.client import FtcEventsClient
 
-    headers = request_headers(args.base_url)
     with publication_lock(STATE / "publisher.lock"):
         retry_path = STATE / "retry.json"
         retry = json.loads(retry_path.read_text(encoding="utf-8")) if retry_path.exists() else {}
         output = prepare_site(STATE / "site") if args.deploy else OUTPUT
         engine = build_engine(output)
-        with (
-            FtcEventsClient() as first,
-            httpx.Client(
-                base_url=args.base_url.rstrip("/"), headers=headers, timeout=120, follow_redirects=False
-            ) as worker,
-        ):
+        with FtcEventsClient() as first:
             while True:
                 remaining = retry.get("retry_at", 0) - time.time()
                 if remaining > 0:
@@ -175,7 +157,7 @@ def run_publisher(args):
                             region=region,
                             label=args.label,
                             first=first,
-                            worker=worker,
+                            snapshots=args.snapshots,
                             engine=engine,
                             output=output,
                         )
@@ -209,7 +191,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("season", type=int)
     parser.add_argument("--region", action="append", help="Repeat for multiple regions; defaults to USPA")
-    parser.add_argument("--base-url", default="http://127.0.0.1:8787")
+    parser.add_argument(
+        "--snapshots",
+        type=Path,
+        default=REPO / "var" / "worker-forecast",
+        help="Directory containing <season>-<event-code>/snapshot.json inputs",
+    )
     parser.add_argument("--label", required=True, help="Data quality, model and historical replay assumptions")
     parser.add_argument(
         "--deploy", action="store_true", help="Publish changed data to the separate canali-data static deployment"
@@ -218,10 +205,6 @@ def main():
     parser.add_argument("--interval-s", type=int, default=60, help="Seconds between completed publication cycles")
     args = parser.parse_args()
     args.region = list(dict.fromkeys(args.region or ["USPA"]))
-    try:
-        request_headers(args.base_url)
-    except ValueError as exc:
-        parser.error(str(exc))
     if not 2015 <= args.season <= 2100 or any(not r.isascii() or not r.isalnum() for r in args.region):
         parser.error("invalid season or region")
     if args.interval_s < 1:

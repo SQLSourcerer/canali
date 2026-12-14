@@ -42,7 +42,7 @@
       >
     </div>
     <div>
-      <span class="eyebrow">PUBLISHED FORECASTS</span><strong
+      <span class="eyebrow">FORECAST INPUTS</span><strong
         >{available}<small>available to explore</small></strong
       >
     </div>
@@ -100,8 +100,8 @@
     {:else}<p class="no-events">No events match these filters.</p>{/each}
   </div>
   <p class="season-note">
-    Dates and venues are from FIRST. Forecast availability refers to this
-    published snapshot, not the official competition status. Historical replays
-    and provisional models are labeled on their event pages.
+    Dates and venues are from FIRST. Events with published inputs can run a
+    forecast on your device. Historical replays and provisional models are
+    labeled on their event pages.
   </p>
 </main>

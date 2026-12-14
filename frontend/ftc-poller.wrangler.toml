@@ -1,0 +1,15 @@
+name = "canali-ftc-poller"
+main = "./ftc-poller.js"
+compatibility_date = "2026-10-19"
+workers_dev = false
+preview_urls = false
+
+[vars]
+FTC_EVENT = "2025/USPAHAQ1"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[r2_buckets]]
+binding = "MATCHES"
+bucket_name = "canali-ftc-matches"

@@ -44,6 +44,9 @@
   let message = $state("");
   let simulationError = $state("");
   let custom = $state<Forecast | null>(null);
+  let baseline = $state<Forecast | null>(null);
+  let baselineMessage = $state("Preparing the baseline on your device…");
+  let baselineError = $state("");
   let customLabel = $state("");
   let viewingCustom = $state(false);
   let customKey = $state("");
@@ -76,7 +79,7 @@
   );
   const stale = $derived(custom !== null && customKey !== draftKey);
   let worker: Worker | null = null;
-  const shown = $derived(viewingCustom && custom ? custom : event.forecast);
+  const shown = $derived(viewingCustom && custom ? custom : baseline);
   const rows = $derived(shown ? rankedTeams(shown) : []);
   const total = $derived(
     event ? Object.keys(event.snapshot.field.predicted).length : 0,
@@ -87,8 +90,13 @@
   const scheduled = $derived(event?.snapshot.schedule?.stations.length ?? null);
 
   onMount(() => {
-    team = rankedTeams(event.forecast)[0][0];
-    const ordered = rankedTeams(event.forecast).map(([number]) => number);
+    runBaseline();
+    return () => worker?.terminate();
+  });
+
+  function initializeSelections(forecast: Forecast) {
+    const ordered = rankedTeams(forecast).map(([number]) => number);
+    team = ordered[0];
     captain = ordered[0];
     partnerA = ordered[1];
     partnerB = ordered[2];
@@ -111,10 +119,45 @@
     } catch (error) {
       simulationError = error instanceof Error ? error.message : String(error);
     }
-    return () => {
-      worker?.terminate();
-    };
-  });
+  }
+
+  function simulationWorker() {
+    worker ??= new Worker(new URL("./simulation.worker.ts", import.meta.url), { type: "module" });
+    return worker;
+  }
+
+  function runBaseline() {
+    baselineError = "";
+    baselineMessage = "Preparing the baseline on your device…";
+    try {
+      const simulation = simulationWorker();
+      simulation.onerror = () => {
+        baselineError = "The simulation stopped. Try again, or use a device with more available memory.";
+        simulation.terminate();
+        worker = null;
+      };
+      simulation.onmessage = ({ data }) => {
+        if (data.kind === "loading") baselineMessage = data.message;
+        if (data.kind === "error") baselineError = data.message;
+        if (data.kind === "progress") {
+          baselineMessage = `${data.iterations.toLocaleString()} simulations completed`;
+          if (data.status === "complete") {
+            baseline = data.result;
+            initializeSelections(data.result);
+          } else if (data.status === "exhausted") {
+            baselineError = "The baseline reached the simulation limit before converging.";
+          }
+        }
+      };
+      simulation.postMessage({
+        snapshot: $state.snapshot(event.snapshot),
+        engineUrl: event.engine_url,
+        engineHash: event.engine_sha256,
+      });
+    } catch (error) {
+      baselineError = error instanceof Error ? error.message : String(error);
+    }
+  }
 
   function inputLabel() {
     return editedTeams.length
@@ -150,18 +193,15 @@
       message = worker
         ? "Starting your simulation…"
         : "Preparing your first simulation…";
-      worker ??= new Worker(
-        new URL("./simulation.worker.ts", import.meta.url),
-        { type: "module" },
-      );
-      worker.onerror = () => {
+      const simulation = simulationWorker();
+      simulation.onerror = () => {
         running = false;
         simulationError =
           "The simulation worker stopped. Try again, or use a device with more available memory.";
         worker?.terminate();
         worker = null;
       };
-      worker.onmessage = ({ data }) => {
+      simulation.onmessage = ({ data }) => {
         if (data.kind === "loading") message = data.message;
         if (data.kind === "error") {
           running = false;
@@ -192,7 +232,7 @@
           }
         }
       };
-      worker.postMessage({
+      simulation.postMessage({
         snapshot,
         engineUrl: event.engine_url,
         engineHash: event.engine_sha256,
@@ -243,10 +283,11 @@
   }
 
   function resetAll() {
+    if (!baseline) return;
     strengths = {};
     components = {};
     partnerResult = null;
-    const ordered = rankedTeams(event.forecast).map(([number]) => number);
+    const ordered = rankedTeams(baseline).map(([number]) => number);
     captain = ordered[0];
     partnerA = ordered[1];
     partnerB = ordered[2];
@@ -319,7 +360,7 @@
     <div class="published">
       <span class="status-dot" aria-hidden="true"></span> {forecastBasis(event.snapshot)}<br
       /><span
-        >Published {new Date(event.published_at).toLocaleString(undefined, {
+        >Inputs published {new Date(event.published_at).toLocaleString(undefined, {
           dateStyle: "medium",
           timeStyle: "short",
         })}</span
@@ -346,13 +387,14 @@
     </div>
     <div>
       <span class="eyebrow">SIMULATIONS</span><strong
-        >{shown.iterations.toLocaleString()}<small
-          >{viewingCustom ? "your scenario" : "shared forecast"}</small
+        >{shown?.iterations.toLocaleString() ?? "—"}<small
+          >{viewingCustom ? "your scenario" : "baseline on your device"}</small
         ></strong
       >
     </div>
   </section>
 
+  {#if baseline && shown}
   <div class="workspace">
     <section
       id="forecast"
@@ -370,7 +412,7 @@
         <button
           class:chosen={!viewingCustom}
           aria-pressed={!viewingCustom}
-          onclick={() => (viewingCustom = false)}>Shared forecast</button
+          onclick={() => (viewingCustom = false)}>Baseline</button
         >
         <button
           class:chosen={viewingCustom}
@@ -392,7 +434,7 @@
       <div class="table-scroll">
         <table>
           <caption class="sr-only"
-            >{viewingCustom ? "Custom" : "Shared"} team forecast, ordered by average
+            >{viewingCustom ? "Custom" : "Baseline"} team forecast, ordered by average
             qualification rank</caption
           >
           <thead
@@ -427,7 +469,7 @@
                       aria-label="Rank change"
                       >{forecastChange(
                         summary.mean_rank,
-                        event.forecast.teams[number].mean_rank,
+                        baseline.teams[number].mean_rank,
                       )}</span
                     >{/if}</td
                 >
@@ -439,7 +481,7 @@
                       aria-label="Captain probability change"
                       >{forecastChange(
                         summary.p_captain,
-                        event.forecast.teams[number].p_captain,
+                        baseline.teams[number].p_captain,
                         true,
                       )}</span
                     >{/if}</td
@@ -451,7 +493,7 @@
                       aria-label="Win probability change"
                       >{forecastChange(
                         summary.p_win,
-                        event.forecast.teams[number].p_win,
+                        baseline.teams[number].p_win,
                         true,
                       )}</span
                     >{/if}</td
@@ -464,7 +506,7 @@
       <p class="table-note">
         Average rank is a simulation average, not a current standing. Select a
         team to explore a scenario.
-        {#if viewingCustom}Changes are scenario minus shared forecast; lower
+        {#if viewingCustom}Changes are measured against your baseline. Lower
           ranks are better. Probability changes are in percentage points (pp).{/if}
       </p>
     </section>
@@ -810,8 +852,7 @@
           </table>
         </div>
         <p class="table-note">
-          These are hypothetical playoff chances given your pairing and seed,
-          distinct from the shared event forecast. Sampling error is the larger
+          Playoff chances assume the selected pairing and seed. Sampling error is the larger
           standard error of the win and final probabilities; small differences
           may be noise.
         </p>
@@ -852,4 +893,15 @@
       </p>
     </div>
   </section>
+  {:else}
+    <section id="notes" class="forecast-panel" aria-labelledby="baseline-title" aria-busy={!baselineError}>
+      <h2 id="baseline-title">Baseline forecast</h2>
+      {#if baselineError}
+        <p role="alert">{baselineError}</p>
+        <button onclick={runBaseline}>Retry baseline</button>
+      {:else}
+        <p role="status">{baselineMessage}</p>
+      {/if}
+    </section>
+  {/if}
 </main>

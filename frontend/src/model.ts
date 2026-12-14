@@ -77,7 +77,6 @@ export type PublishedEvent = Omit<
   engine_url: string;
   engine_sha256: string;
   snapshot: Snapshot;
-  forecast: Forecast;
 };
 
 export function forecastBasis(snapshot: Snapshot): string {
@@ -111,7 +110,7 @@ export function formatDate(value: string | null): string {
 
 export function statusLabel(status: EventListing["status"]): string {
   return {
-    complete: "Forecast available",
+    complete: "Forecast inputs available",
     running: "Computing forecast",
     exhausted: "More simulations needed",
     unpublished: "Not published",
@@ -362,7 +361,7 @@ export function scenarioFromUrl(
     shared.engine !== event.engine_sha256
   )
     throw new Error(
-      "This link uses a different version of the published forecast. Start a new scenario below.",
+      "This link uses a different version of the forecast inputs. Start a new scenario below.",
     );
   return {
     strengths: scenarioStrengths(event.snapshot, shared.strengths),

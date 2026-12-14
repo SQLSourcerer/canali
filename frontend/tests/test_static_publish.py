@@ -90,12 +90,11 @@ def publisher(tmp_path, monkeypatch):
     monkeypatch.setitem(
         sys.modules, "warehouse.ingest.client", SimpleNamespace(FtcEventsClient=lambda: nullcontext(first))
     )
-    monkeypatch.setattr(publish.httpx, "Client", lambda **_: nullcontext(None))
     monkeypatch.setattr(publish, "STATE", tmp_path)
     monkeypatch.setattr(publish, "prepare_site", lambda *_: tmp_path / "site/generated")
     monkeypatch.setattr(publish, "build_engine", lambda *_: {})
     args = SimpleNamespace(
-        base_url="http://127.0.0.1:8787",
+        snapshots=tmp_path / "snapshots",
         season=2025,
         region=["USPA", "USNJ"],
         label="Test",
