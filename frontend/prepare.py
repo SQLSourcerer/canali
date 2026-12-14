@@ -86,6 +86,9 @@ def build_engine(output=OUTPUT):
 
 def publish_event(metadata, snapshot, engine, *, output=OUTPUT, previous=None):
     source_hash = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
+    if previous and previous.get("source_snapshot_sha256") == source_hash and previous.get("official_order"):
+        # A temporary rankings outage should not remove verified standings for these exact inputs.
+        metadata = {**metadata, "official_order": metadata.get("official_order", previous["official_order"])}
     frozen = snapshot.model_copy(update={"season_prior": None})
     document = {
         **metadata,

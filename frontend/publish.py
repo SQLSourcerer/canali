@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -71,6 +72,37 @@ def metadata_for(event, season, label):
     }
 
 
+def official_order(first, season, code, snapshot):
+    """Use FIRST's complete qualification order only after the last result is in."""
+    if not snapshot.schedule or not snapshot.progress or not all(snapshot.progress.played):
+        return None
+    try:
+        response = first.rankings(season, code)
+    except (httpx.HTTPError, RuntimeError, ValueError):
+        return None
+    if response.status != 200 or not isinstance(response.data, dict):
+        return None
+    rows = response.data.get("rankings") or response.data.get("Rankings")
+    roster = set(snapshot.field.predicted)
+    if not isinstance(rows, list) or len(rows) != len(roster):
+        return None
+
+    schedule = snapshot.schedule.build()
+    played = Counter(schedule.stations[~schedule.surrogate].tolist())
+    order = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        team, rank = row.get("teamNumber"), row.get("rank")
+        if type(team) is not int or team not in roster or type(rank) is not int or not 1 <= rank <= len(rows):
+            return None
+        if row.get("matchesPlayed") != played[team] or rank in order:
+            return None
+        roster.remove(team)
+        order[rank] = str(team)
+    return [order[rank] for rank in sorted(order)]
+
+
 def export_catalog(events, season, *, region, label, first, snapshots, engine, output=OUTPUT):
     from snapshot import EventSnapshot
 
@@ -103,9 +135,13 @@ def export_catalog(events, season, *, region, label, first, snapshots, engine, o
             raise ValueError(f"FIRST roster differs from forecast for {event['code']}")
         old = previous_events.get((season, event["code"]), {}).get("forecast_url")
         previous_document = previous_snapshot(output, old)
+        order = official_order(first, season, code, snapshot)
+        metadata["teams"] = names
+        if order:
+            metadata["official_order"] = order
         catalog.append(
             publish_event(
-                {**metadata, "teams": names},
+                metadata,
                 snapshot,
                 engine,
                 output=output,

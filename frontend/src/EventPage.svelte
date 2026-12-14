@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import LiveSelection from "./LiveSelection.svelte";
   import AutoLeave from "./AutoLeave.svelte";
   import UpcomingMatches, { type Match } from "./UpcomingMatches.svelte";
   import PartnerShortlist from "./PartnerShortlist.svelte";
@@ -23,6 +24,7 @@
   } from "./model";
 
   let { event, region, regionName }: { event: PublishedEvent; region: string; regionName: string } = $props();
+  let selecting = $state(location.hash === "#selection");
   let team = $state("");
   let strengths = $state<Record<string, number>>({});
   let components = $state<ComponentChanges>({});
@@ -95,7 +97,16 @@
 
   onMount(() => {
     runBaseline();
-    return () => worker?.terminate();
+    function switchView() {
+      selecting = location.hash === "#selection";
+      const id = location.hash.slice(1);
+      if (id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
+    }
+    window.addEventListener("hashchange", switchView);
+    return () => {
+      window.removeEventListener("hashchange", switchView);
+      worker?.terminate();
+    };
   });
 
   function initializeSelections(forecast: Forecast) {
@@ -392,6 +403,14 @@
 
   <p class="data-label"><span aria-hidden="true">◈</span> {event.label}</p>
 
+  <div class="view-tabs event-views" id="event-views">
+    <button class:chosen={!selecting} aria-pressed={!selecting} onclick={() => location.hash = "event-views"}>Forecast</button>
+    <button class:chosen={selecting} aria-pressed={selecting} onclick={() => location.hash = "selection"}>Live alliance selection</button>
+  </div>
+  <div hidden={!selecting}>
+    <LiveSelection {event} {baseline} />
+  </div>
+  <div hidden={selecting}>
   <section class="metrics" aria-label="Event summary">
     <div>
       <span class="eyebrow">THE FIELD</span><strong
@@ -911,4 +930,10 @@
       {/if}
     </section>
   {/if}
+  </div>
 </main>
+
+<style>
+  .event-views { padding: 0; gap: 18px; }
+  .event-views button { min-height: 48px; padding: 8px 0; font-size: 14px; font-weight: 600; }
+</style>

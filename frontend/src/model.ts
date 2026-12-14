@@ -58,6 +58,7 @@ export type EventListing = {
   forecast_url: string | null;
   played?: number;
   scheduled?: number | null;
+  official_order?: string[];
 };
 export type Catalog = {
   season: number;

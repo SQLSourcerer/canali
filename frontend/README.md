@@ -18,6 +18,36 @@ points. For later seeds, 1,000 browser simulations estimate which teams will sti
 pick, which will have been chosen, and which will captain earlier alliances. The simulations preserve played
 qualifications, reserve your team as captain, and use the event's pick model for earlier alliances.
 
+## Live alliance selection
+
+Open **Live alliance selection** on the event page. After qualifications, the board starts with FIRST’s
+official rankings. The publisher checks that all ranks are unique and every team’s match count agrees with
+its non-surrogate appearances. Rankings that arrive later can load on the next catalog refresh. An active
+invitation or recorded pick keeps its original order until you reset the board.
+
+If official rankings are unavailable, the baseline supplies a calculated order from completed matches.
+Check tied ranks against the event standings. Before qualifications finish, you can practice with projected
+ranks. For manual entry, supply the first 2N − 1 teams for N alliances to cover every possible captain.
+
+The highest-ranked unpaired team picks next. The board suggests the eligible partner with the highest projected
+pair points. Choose any eligible team by number to preview the invitation. Recording an acceptance removes both
+teams. A decline keeps the same captain on the clock and prevents another invitation to the declining team,
+which can still captain. Undo reverses the last entry.
+
+Enter responses as they happen. The board uses these entries even if FIRST has published pairings.
+Entries survive reloads and publication updates in the same browser tab while the
+event roster and alliance count stay the same.
+
+The board shows how many projected points the captain gives up relative to the top pick. For the invited
+team, it compares accepting with captaining a later alliance. In each comparison, a gap up to 5% of the
+higher pair score is close, over 5% through 10% is moderate, and over 10% is large. These thresholds are
+rules of thumb. Scouting can help teams decide whether fit or reliability could offset the point gap.
+
+To evaluate a decline, the board assumes each remaining captain takes the highest-scoring eligible partner.
+It compares the proposed pair with the pair the invited team could form as captain, flagging when that spot
+depends on earlier picks. These estimates use published scoring components before penalties and exclude
+scenario edits, playoff matchups, robot compatibility and advancement points.
+
 ## Run locally
 
 From the repository root, prepare the synthetic demonstration and shared engine archive:

@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from prepare import build_engine, catalog_path, write_catalog
-from publish import export_catalog
+from prepare import build_engine, catalog_path, publish_event, write_catalog
+from publish import export_catalog, official_order
 from snapshot import EventSnapshot
 
 ROOT = Path(__file__).parents[2]
@@ -103,3 +103,35 @@ def test_region_and_season_publication_preserves_other_catalogs_and_indexes_memb
     write_catalog({**pa, "events": [{"code": "Q2"}]}, tmp_path)
     index = json.loads((tmp_path / "index.json").read_text())
     assert next(r for r in index["regions"] if r["season"] == 2025 and r["region"] == "USPA")["event_codes"] == ["Q2"]
+
+
+def test_published_rankings_require_complete_results_and_match_the_schedule(tmp_path):
+    snap = EventSnapshot.model_validate_json((ROOT / "worker/fixtures/forecast.json").read_text())
+    assert official_order(None, 2025, "A", snap) is None
+    snap.progress.played = [True] * len(snap.schedule.stations)
+    schedule = snap.schedule.build()
+    appearances = schedule.stations[~schedule.surrogate].tolist()
+    teams = sorted(snap.field.predicted, reverse=True)
+    rows = [
+        {"teamNumber": team, "rank": rank, "matchesPlayed": appearances.count(team)}
+        for rank, team in enumerate(teams, 1)
+    ]
+    response = SimpleNamespace(status=200, data={"rankings": rows[::-1]})
+    first = SimpleNamespace(rankings=lambda *_: response)
+    order = official_order(first, 2025, "A", snap)
+    assert order == list(map(str, teams))
+    listing = publish_event({"official_order": order}, snap, {}, output=tmp_path)
+    document = json.loads((tmp_path / Path(listing["forecast_url"]).name).read_text())
+    assert document["official_order"] == listing["official_order"] == order
+    assert publish_event({}, snap, {}, output=tmp_path, previous=document) == listing
+    changed = snap.model_copy(update={"seed": snap.seed + 1})
+    assert "official_order" not in publish_event({}, changed, {}, output=tmp_path, previous=document)
+
+    for change in ({"rank": 2}, {"teamNumber": teams[1]}, {"matchesPlayed": -1}, {"rank": 0}):
+        response.data = {"rankings": [{**rows[0], **change}, *rows[1:]]}
+        assert official_order(first, 2025, "A", snap) is None
+    response.data = {"rankings": rows[:-1]}
+    assert official_order(first, 2025, "A", snap) is None
+    response.status = 404
+    response.data = None
+    assert official_order(first, 2025, "A", snap) is None

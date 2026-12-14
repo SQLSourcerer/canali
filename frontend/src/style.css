@@ -1104,3 +1104,21 @@ footer > span:last-child {
     font-size: 21px;
   }
 }
+
+@media (max-width: 480px) {
+  .site-header {
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 12px;
+    gap: 4px;
+  }
+  .site-header nav {
+    width: 100%;
+    min-height: 44px;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  main, .site-header, footer {
+    padding-inline: 14px;
+  }
+}

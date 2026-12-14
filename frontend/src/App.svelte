@@ -72,6 +72,15 @@
         const selected = routeFor(location.pathname, next);
         if (listing) {
           updateAvailable = forecastChanged(listing, selected === "season" ? null : selected);
+          // Rankings may arrive after the final match. Keep the loaded model and any draft intact.
+          if (event && selected && selected !== "season" && selected.official_order) {
+            const order = selected.official_order;
+            const field = event.snapshot.field.predicted;
+            if (order.length === Object.keys(field).length && new Set(order).size === order.length &&
+                order.every(team => Object.hasOwn(field, team))) {
+              event.official_order = order;
+            }
+          }
           if (!event && selected && selected !== "season" && !selected.forecast_url) listing = selected;
         } else if (selected === "season") {
           catalog = next;
