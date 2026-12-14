@@ -157,7 +157,7 @@ def published_progress(event: Event, source: dict, retained: set[int], options: 
                     for side in ("red", "blue")
                 ]
             )
-    return {"stations": stations, "surrogate": surrogates}, {
+    return {"stations": stations, "surrogate": surrogates, "numbers": [match.ordinal for match in event.matches]}, {
         "played": played,
         "score": scores,
         "bonus": bonus,

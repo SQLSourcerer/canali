@@ -98,6 +98,10 @@ export function hasRemainingQualifications(snapshot: Snapshot, team: string): bo
   ) ?? false;
 }
 
+export function hasUpcomingQualifications(snapshot: Snapshot): boolean {
+  return snapshot.schedule?.stations.some((_, match) => !snapshot.progress?.played[match]) ?? false;
+}
+
 export function formatDate(value: string | null): string {
   return value
     ? new Date(`${value}T12:00:00`).toLocaleDateString(undefined, {

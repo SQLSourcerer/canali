@@ -114,9 +114,11 @@
     ></a
   >
   <nav aria-label="Main navigation">
-    <a class="active" href={seasonUrl}>{catalog?.region_name ?? "Season"} events</a>{#if event}<a
-        href="#notes">How to read this</a
-      >{/if}
+    <a class="active" href={seasonUrl}>{catalog?.region_name ?? "Season"} events</a>
+    {#if event}
+      <a href="#alliance-picks">Alliance picks</a>
+      <a href="#notes">How to read this</a>
+    {/if}
   </nav>
   <span class="header-caption">FIRST TECH CHALLENGE</span>
 </header>

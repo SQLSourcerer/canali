@@ -8,6 +8,16 @@ input availability. Stable URLs use `/seasons/2025/USPA` and `/events/2025/USPAH
 The event header identifies the input snapshot by the last included official match or by alliance selection
 before playoffs begin. The timestamp records when those inputs were published.
 
+The event page lists unplayed qualification matches from the loaded snapshot. The baseline browser worker uses
+the snapshot's score and penalty model to estimate each alliance's win odds and the chance of a tie. Team
+points sum the published scoring components before penalties. New snapshots preserve official match numbers.
+Older snapshots use the order of matches in the schedule.
+
+In **Alliance picks**, choose your team and an assumed captain seed. Candidates are ranked by projected pair
+points. For later seeds, 1,000 browser simulations estimate which teams will still be available for your first
+pick, which will have been chosen, and which will captain earlier alliances. The simulations preserve played
+qualifications, reserve your team as captain, and use the event's pick model for earlier alliances.
+
 ## Run locally
 
 From the repository root, prepare the synthetic demonstration and shared engine archive:
