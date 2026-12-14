@@ -1,5 +1,8 @@
 /// <reference lib="webworker" />
 
+import upcomingMatchesPython from "../upcoming_matches.py?raw";
+import pickAvailabilityPython from "../pick_availability.py?raw";
+
 // Kept separate from the page bundle; Python and numerical packages load on demand.
 const RUNTIME = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
 let busy = false;
@@ -47,6 +50,19 @@ self.onmessage = async ({ data }) => {
     runtime.runPython(
       "snapshot = EventSnapshot.model_validate_json(snapshot_json)\ncheckpoint = None",
     );
+    if (data.upcomingMatches) {
+      runtime.runPython(upcomingMatchesPython);
+      const matches = JSON.parse(runtime.runPython("json.dumps(upcoming_matches(snapshot))"));
+      self.postMessage({ kind: "upcomingMatches", matches });
+      return;
+    }
+    if (data.pickAvailability !== undefined) {
+      runtime.runPython(pickAvailabilityPython);
+      runtime.globals.set("pick_captain", data.pickAvailability);
+      const result = JSON.parse(runtime.runPython("json.dumps(pick_availability(snapshot, pick_captain))"));
+      self.postMessage({ kind: "pickAvailability", result });
+      return;
+    }
     if (data.leave) {
       runtime.globals.set("leave_json", JSON.stringify(data.leave));
       runtime.runPython(

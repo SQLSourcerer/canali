@@ -10,6 +10,15 @@ The event header identifies the loaded forecast by its last included official ma
 playoffs begin. Publication time is secondary. This describes the loaded snapshot, including while a newer
 publication is available.
 
+The event page lists unplayed qualification matches from the loaded snapshot. The browser uses the forecast’s
+score and penalty model to estimate each alliance’s win odds and the chance of a tie. Team points sum the
+published scoring components before penalties. The higher projected scorer is marked within each alliance.
+
+In **Alliance picks**, choose your team and an assumed captain seed. Candidates are ranked by projected pair
+points. For later seeds, 1,000 browser simulations estimate which teams will still be available for your first
+pick, which will have been chosen, and which will captain earlier alliances. The simulations preserve played
+qualifications, reserve your team as captain, and use the event's pick model for earlier alliances.
+
 ## Run locally
 
 From the repository root, prepare the synthetic demonstration and shared engine archive:

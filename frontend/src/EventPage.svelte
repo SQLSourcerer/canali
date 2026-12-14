@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import AutoLeave from "./AutoLeave.svelte";
+  import UpcomingMatches from "./UpcomingMatches.svelte";
+  import PartnerShortlist from "./PartnerShortlist.svelte";
   import {
     percent,
     rankedTeams,
@@ -9,7 +11,6 @@
     scenarioFromUrl,
     forecastChange,
     componentLabel,
-    allianceCount,
     validateComparison,
     type ComponentChanges,
     type PartnerComparison,
@@ -288,6 +289,13 @@
     sharedLink = "";
     shareMessage = "";
   }
+
+  function pickInputsChanged() {
+    const candidates = rankedTeams(event.forecast).map(([number]) => number);
+    if (partnerA === captain) partnerA = candidates.find((number) => number !== captain && number !== partnerB) ?? "";
+    if (partnerB === captain) partnerB = candidates.find((number) => number !== captain && number !== partnerA) ?? "";
+    clearShare();
+  }
 </script>
 
 <svelte:head
@@ -352,6 +360,8 @@
       >
     </div>
   </section>
+
+  <UpcomingMatches {event} />
 
   <div class="workspace">
     <section
@@ -653,14 +663,19 @@
     </aside>
   </div>
 
-  <section class="partner-panel" aria-labelledby="partner-title">
+  <section id="alliance-picks" class="partner-panel" aria-labelledby="partner-title">
     <div class="panel-heading">
-      <div>
-        <p class="eyebrow">PLAN AN ALLIANCE</p>
-        <h2 id="partner-title">Compare playoff partners</h2>
-      </div>
-      <span class="count-badge">Runs on your device</span>
+      <h2 id="partner-title">Alliance picks</h2>
     </div>
+    <PartnerShortlist
+      {event}
+      bind:captain
+      bind:seed={allianceSeed}
+      disabled={running || leaveRunning}
+      oninputschange={pickInputsChanged}
+    />
+
+    <h3 id="compare-partners">Compare two playoff partners</h3>
     <p class="partner-intro">
       Compare two partners assuming your team captains the chosen seed. Your
       pair is reserved first; the pick model forms the other alliances from the
@@ -674,30 +689,19 @@
         played.
       </p>{:else}
       <form
-        class="partner-form"
+        class="partner-form shortlist-comparison"
         onsubmit={(e) => {
           e.preventDefault();
           runScenario(comparisonInput);
         }}
       >
         <div>
-          <label for="partner-captain">Your captain</label><select
-            id="partner-captain"
-            bind:value={captain}
-            onchange={clearShare}
-            disabled={running || leaveRunning}
-            >{#each Object.keys(event.teams) as number}<option value={number}
-                >{number} · {event.teams[number]}</option
-              >{/each}</select
-          >
-        </div>
-        <div>
           <label for="partner-a">Partner A</label><select
             id="partner-a"
             bind:value={partnerA}
             onchange={clearShare}
             disabled={running || leaveRunning}
-            >{#each Object.keys(event.teams) as number}<option value={number}
+            >{#each Object.keys(event.teams).filter((number) => number !== captain) as number}<option value={number}
                 >{number} · {event.teams[number]}</option
               >{/each}</select
           >
@@ -708,19 +712,8 @@
             bind:value={partnerB}
             onchange={clearShare}
             disabled={running || leaveRunning}
-            >{#each Object.keys(event.teams) as number}<option value={number}
+            >{#each Object.keys(event.teams).filter((number) => number !== captain) as number}<option value={number}
                 >{number} · {event.teams[number]}</option
-              >{/each}</select
-          >
-        </div>
-        <div>
-          <label for="alliance-seed">Assumed alliance seed</label><select
-            id="alliance-seed"
-            bind:value={allianceSeed}
-            onchange={clearShare}
-            disabled={running || leaveRunning}
-            >{#each Array.from({ length: allianceCount(event.snapshot) }, (_, i) => i + 1) as seed}<option
-                value={seed}>Seed {seed}</option
               >{/each}</select
           >
         </div>

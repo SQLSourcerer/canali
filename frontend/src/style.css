@@ -403,6 +403,12 @@ tbody td {
 .partner-form > div {
   min-width: 0;
 }
+.shortlist-comparison > div {
+  grid-column: span 2;
+}
+#compare-partners {
+  margin: 22px 0 8px;
+}
 .leave-panel input[type="number"] {
   width: 100%;
   min-width: 0;
@@ -469,6 +475,9 @@ tbody td {
   }
   .partner-form {
     grid-template-columns: 1fr;
+  }
+  .shortlist-comparison > div {
+    grid-column: auto;
   }
   .partner-form .run-button,
   .partner-form .share-button {

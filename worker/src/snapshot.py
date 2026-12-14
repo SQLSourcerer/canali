@@ -77,6 +77,17 @@ class ModelsInput(InputModel):
 class ScheduleInput(InputModel):
     stations: list[list[list[int]]] = Field(min_length=1, max_length=1000)
     surrogate: list[list[list[bool]]] | None = None
+    numbers: list[int] | None = None
+
+    @model_validator(mode="after")
+    def check_numbers(self) -> Self:
+        if self.numbers is not None and (
+            len(self.numbers) != len(self.stations)
+            or not all(number > 0 for number in self.numbers)
+            or sorted(set(self.numbers)) != self.numbers
+        ):
+            raise ValueError("match numbers must be positive, increasing and match the schedule")
+        return self
 
     def build(self) -> Schedule:
         teams = np.array(self.stations, dtype=np.int64)
