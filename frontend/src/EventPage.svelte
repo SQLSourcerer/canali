@@ -23,7 +23,10 @@
     type PublishedEvent,
   } from "./model";
 
-  let { event, region, regionName }: { event: PublishedEvent; region: string; regionName: string } = $props();
+  let { event, region, regionName, initialWorker, onEditing }: {
+    event: PublishedEvent; region: string; regionName: string;
+    initialWorker: Worker; onEditing: (editing: boolean) => void;
+  } = $props();
   let selecting = $state(location.hash === "#selection");
   let team = $state("");
   let strengths = $state<Record<string, number>>({});
@@ -85,6 +88,9 @@
   );
   const stale = $derived(custom !== null && customKey !== draftKey);
   let worker: Worker | null = null;
+  $effect(() => {
+    onEditing(!!(running || leaveRunning || custom || partnerResult || editedTeams.length));
+  });
   const shown = $derived(viewingCustom && custom ? custom : baseline);
   const rows = $derived(shown ? rankedTeams(shown) : []);
   const total = $derived(
@@ -96,6 +102,7 @@
   const scheduled = $derived(event?.snapshot.schedule?.stations.length ?? null);
 
   onMount(() => {
+    worker = initialWorker;
     runBaseline();
     function switchView() {
       selecting = location.hash === "#selection";
@@ -194,7 +201,7 @@
             return `Team ${number}: ${strengths[number] ?? 100}%${changes.length ? `, ${changes.join(", ")}` : ""}`;
           })
           .join(" · ")
-      : "Published team strengths";
+      : "Baseline team strengths";
   }
 
   function runScenario(comparison?: PartnerComparison) {
@@ -393,7 +400,7 @@
     <div class="published">
       <span class="status-dot" aria-hidden="true"></span> {forecastBasis(event.snapshot)}<br
       /><span
-        >Inputs published {new Date(event.published_at).toLocaleString(undefined, {
+        >Calculated locally {new Date(event.published_at).toLocaleString(undefined, {
           dateStyle: "medium",
           timeStyle: "short",
         })}</span
@@ -435,6 +442,21 @@
     </div>
   </section>
 
+  {#if event.pridge}
+    <details class="ratings">
+      <summary>Team ratings · EPA and pRidge</summary>
+      <table aria-label="Team ratings">
+        <thead><tr><th>Team</th><th>EPA</th><th>Qualification pRidge</th></tr></thead>
+        <tbody>
+          {#each Object.entries(event.pridge) as [number, ridge]}
+            <tr><th scope="row">{number}</th>
+              <td>{Object.values(event.snapshot.field.predicted[number]).reduce((a, b) => a + b, 0).toFixed(1)}</td>
+              <td>{ridge.toFixed(1)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </details>
+  {/if}
   <UpcomingMatches {event} initialMatches={upcomingMatches} initialError={upcomingError} />
 
   {#if baseline && shown}
@@ -593,7 +615,7 @@
           disabled={running || leaveRunning}
         />
         <div class="range-labels">
-          <span>50%</span><span>Published: 100%</span><span>150%</span>
+          <span>50%</span><span>Baseline 100%</span><span>150%</span>
         </div>
         <p class="field-note">
           Scales this team’s scoring components equally. Played matches stay
@@ -609,7 +631,7 @@
             <div class="component-row">
               <label for={`component-${name}`}
                 >{componentLabel(name)}<small
-                  >Published {base.toFixed(1)} → Scenario {(
+                  >Baseline {base.toFixed(1)} → Scenario {(
                     (base * (strengths[team] ?? 100)) / 100 +
                     (components[team]?.[name] ?? 0)
                   ).toFixed(1)}</small
@@ -664,7 +686,7 @@
                 >
               </li>{/each}
           </ul>{:else}<p class="field-note">
-            All teams use their published strength.
+            All teams use their baseline strength.
           </p>{/if}
         <label for="iterations">Simulations</label>
         <select
@@ -934,6 +956,9 @@
 </main>
 
 <style>
+  .ratings { background: white; margin-bottom: 1rem; border-radius: 0.6rem; overflow-x: auto; }
+  .ratings summary { padding: 1rem; cursor: pointer; font-weight: 600; }
+  .ratings th { white-space: normal; }
   .event-views { padding: 0; gap: 18px; }
   .event-views button { min-height: 48px; padding: 8px 0; font-size: 14px; font-weight: 600; }
 </style>

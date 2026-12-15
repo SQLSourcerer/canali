@@ -4,7 +4,11 @@
   Cache-Control: no-cache
 /generated/catalogs/*
   Cache-Control: no-cache
+/generated/polling/*
+  Cache-Control: no-cache
 /generated/event-*.json
+  Cache-Control: public, max-age=31536000, immutable
+/generated/season-*.json
   Cache-Control: public, max-age=31536000, immutable
 /generated/engine-*.tar
   Content-Type: application/x-tar

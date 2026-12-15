@@ -128,7 +128,7 @@
       outcome stay the same across each paired trial.
     </p>
     <p class="field-note">
-      {event.label}. This uses published strengths, independently of the
+      {event.label}. This uses baseline strengths, independently of the
       adjustments above. Enter your observed current rate; it is not inferred
       from EPA.
     </p>

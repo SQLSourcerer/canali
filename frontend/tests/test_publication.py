@@ -4,19 +4,28 @@ import json
 import sys
 import tarfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from prepare import build_engine, catalog_path, publish_event, write_catalog
-from publish import export_catalog, official_order
-from snapshot import EventSnapshot
+from prepare import build_engine, catalog_path, write_catalog
+from publish import export_catalog, polling_windows
 
 ROOT = Path(__file__).parents[2]
 
 
-def test_publication_requires_only_snapshots_and_keeps_content_addressed_assets(tmp_path):
+def test_poll_windows_respect_local_days_and_daylight_saving():
+    from datetime import UTC, datetime
+
+    event = {"dateStart": "2026-03-07", "dateEnd": "2026-03-08", "timezone": "America/New_York"}
+    windows = polling_windows(event, [{"startTime": "2026-03-07T10:30:00"}])
+    assert [[datetime.fromtimestamp(t / 1000, UTC).isoformat() for t in window] for window in windows] == [
+        ["2026-03-07T15:00:00+00:00", "2026-03-08T00:30:00+00:00"],
+        ["2026-03-08T12:00:00+00:00", "2026-03-08T23:30:00+00:00"],
+    ]
+
+
+def test_publication_uses_raw_records_and_keeps_content_addressed_assets(tmp_path):
     engine = build_engine(tmp_path)
     assert build_engine(tmp_path) == engine
     decoded = (tmp_path / Path(engine["engine_url"]).name).read_bytes()
@@ -26,34 +35,40 @@ def test_publication_requires_only_snapshots_and_keeps_content_addressed_assets(
             assert member.isfile() and not member.name.startswith("/") and ".." not in Path(member.name).parts
             source = (
                 ROOT
-                / ("frontend" if member.name in ("partner_comparison.py", "auto_leave.py") else "worker/src")
+                / (
+                    "frontend"
+                    if member.name in ("partner_comparison.py", "auto_leave.py", "browser_season.py")
+                    else "worker/src"
+                )
                 / member.name
             )
             assert archive.extractfile(member).read() == source.read_bytes()
-    snap = EventSnapshot.model_validate_json((ROOT / "worker/fixtures/forecast.json").read_text())
     event = {
         "code": "A",
         "regionCode": "USPA",
-        "name": "Test qualifier",
         "type": "2",
-        "dateStart": "2026-01-10T00:00:00",
-        "dateEnd": "2026-01-10T00:00:00",
+        "typeName": "Qualifier",
+        "name": "Test",
+        "dateStart": "2025-11-11",
+        "eventId": "00000000-0000-4000-8000-000000000001",
     }
-    teams = [{"teamNumber": t, "nameShort": f"Name {t}"} for t in snap.field.predicted]
-    first = SimpleNamespace(event_teams=lambda *_: SimpleNamespace(status=200, data={"teams": teams}))
-    snapshots = tmp_path / "snapshots"
-    source = snapshots / "2025-A" / "snapshot.json"
-    source.parent.mkdir(parents=True)
-    source.write_text(snap.model_dump_json())
+    rows = [{"teamNumber": t, "private": "excluded"} for t in range(1, 13)]
+    source = {
+        "event": event,
+        "teams": {"teams": rows},
+        "schedule": {"schedule": []},
+        "scores": {"matchScores": []},
+    }
 
     def publish(events):
         return export_catalog(
             events,
             2025,
             region="USPA",
-            label="Historical demo",
-            first=first,
-            snapshots=snapshots,
+            label="Test",
+            first=None,
+            sources={"A": source},
+            models=ROOT / "frontend/demo-models.json",
             engine=engine,
             output=tmp_path,
         )
@@ -61,26 +76,24 @@ def test_publication_requires_only_snapshots_and_keeps_content_addressed_assets(
     events = [event, {**event, "code": "B"}, {**event, "code": "BR", "regionCode": "BR"}]
     catalog = publish(events)
     region_path = catalog_path(tmp_path, 2025, "USPA")
-    index_before = (tmp_path / "index.json").read_bytes()
     assert len(catalog["events"]) == 2
     assert catalog["events"][1]["forecast_url"] is None
-    doc = json.loads((tmp_path / Path(catalog["events"][0]["forecast_url"]).name).read_text())
-    assert doc["teams"]["1"] == "Name 1"
-    assert doc["snapshot"]["season_prior"] is None
-    assert "forecast" not in doc
-    before = region_path.read_bytes()
+    path = tmp_path / Path(catalog["events"][0]["forecast_url"]).name
+    doc = json.loads(path.read_text())
+    assert "private" not in doc["teams"]["teams"][0]
+    assert set(doc) == {"teams", "event", "schedule", "scores"}
+    settings = json.loads((tmp_path / Path(catalog["replay"]["settings_url"]).name).read_text())
+    assert set(settings) == {"rule_pack", "models", "ridge_lambda"}
     before_time = region_path.stat().st_mtime_ns
     assert publish(events) == catalog
-    assert region_path.read_bytes() == before
     assert region_path.stat().st_mtime_ns == before_time
-    source.write_text(snap.model_copy(update={"seed": snap.seed + 1}).model_dump_json())
+    rows[0]["city"] = "Town"
     updated = publish(events)
-    assert (tmp_path / "index.json").read_bytes() == index_before
     assert updated["events"][0]["forecast_url"] != catalog["events"][0]["forecast_url"]
-    assert (tmp_path / Path(catalog["events"][0]["forecast_url"]).name).exists()
+    assert path.exists()
     before = region_path.read_bytes()
-    teams.pop()
-    with pytest.raises(ValueError, match="roster differs"):
+    rows.append(rows[0])
+    with pytest.raises(ValueError, match="unique"):
         publish([event])
     assert region_path.read_bytes() == before
     with pytest.raises(ValueError, match="no matching"):
@@ -103,35 +116,3 @@ def test_region_and_season_publication_preserves_other_catalogs_and_indexes_memb
     write_catalog({**pa, "events": [{"code": "Q2"}]}, tmp_path)
     index = json.loads((tmp_path / "index.json").read_text())
     assert next(r for r in index["regions"] if r["season"] == 2025 and r["region"] == "USPA")["event_codes"] == ["Q2"]
-
-
-def test_published_rankings_require_complete_results_and_match_the_schedule(tmp_path):
-    snap = EventSnapshot.model_validate_json((ROOT / "worker/fixtures/forecast.json").read_text())
-    assert official_order(None, 2025, "A", snap) is None
-    snap.progress.played = [True] * len(snap.schedule.stations)
-    schedule = snap.schedule.build()
-    appearances = schedule.stations[~schedule.surrogate].tolist()
-    teams = sorted(snap.field.predicted, reverse=True)
-    rows = [
-        {"teamNumber": team, "rank": rank, "matchesPlayed": appearances.count(team)}
-        for rank, team in enumerate(teams, 1)
-    ]
-    response = SimpleNamespace(status=200, data={"rankings": rows[::-1]})
-    first = SimpleNamespace(rankings=lambda *_: response)
-    order = official_order(first, 2025, "A", snap)
-    assert order == list(map(str, teams))
-    listing = publish_event({"official_order": order}, snap, {}, output=tmp_path)
-    document = json.loads((tmp_path / Path(listing["forecast_url"]).name).read_text())
-    assert document["official_order"] == listing["official_order"] == order
-    assert publish_event({}, snap, {}, output=tmp_path, previous=document) == listing
-    changed = snap.model_copy(update={"seed": snap.seed + 1})
-    assert "official_order" not in publish_event({}, changed, {}, output=tmp_path, previous=document)
-
-    for change in ({"rank": 2}, {"teamNumber": teams[1]}, {"matchesPlayed": -1}, {"rank": 0}):
-        response.data = {"rankings": [{**rows[0], **change}, *rows[1:]]}
-        assert official_order(first, 2025, "A", snap) is None
-    response.data = {"rankings": rows[:-1]}
-    assert official_order(first, 2025, "A", snap) is None
-    response.status = 404
-    response.data = None
-    assert official_order(first, 2025, "A", snap) is None

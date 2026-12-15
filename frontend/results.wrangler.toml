@@ -1,0 +1,8 @@
+name = "canali-results"
+compatibility_date = "2026-10-19"
+workers_dev = true
+preview_urls = false
+
+[assets]
+directory = "./results-bootstrap"
+not_found_handling = "none"

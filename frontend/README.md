@@ -1,17 +1,13 @@
 # Canali frontend
 
-Vite + Svelte 5, served as static assets. The app loads a prepared event snapshot and runs the baseline
-automatically in a Pyodide Web Worker on the visitor's device. Custom scenarios use the same Python
-simulator. Each region's season page lists FIRST competitions with dates, venues, filters, and forecast
-input availability. Stable URLs use `/seasons/2025/USPA` and `/events/2025/USPAHAQ1`.
+Canali serves the Svelte app, season models, competition records and Python engine as static assets.
+A Pyodide Web Worker replays earlier events, calculates ratings and runs baseline and custom simulations
+on the visitor's device. Stable URLs use `/seasons/2025/USPA` and `/events/2025/USPAHAQ1`.
 
-The event header identifies the input snapshot by the last included official match or by alliance selection
-before playoffs begin. The timestamp records when those inputs were published.
-
-The event page lists unplayed qualification matches from the loaded snapshot. The baseline browser worker uses
-the snapshot's score and penalty model to estimate each alliance's win odds and the chance of a tie. Team
-points sum the published scoring components before penalties. New snapshots preserve official match numbers.
-Older snapshots use the order of matches in the schedule.
+The event header shows the last included result and the local calculation time. **Team ratings** lists
+component EPA totals and qualification pRidge. EPA includes completed playoffs. pRidge fits qualification
+scores against pre-event EPA priors. Forecasts use component EPA. Upcoming matches use the season
+score and penalty model to estimate win and tie probabilities.
 
 In **Alliance picks**, choose your team and an assumed captain seed. Candidates are ranked by projected pair
 points. For later seeds, 1,000 browser simulations estimate which teams will still be available for your first
@@ -21,8 +17,8 @@ qualifications, reserve your team as captain, and use the event's pick model for
 ## Live alliance selection
 
 Open **Live alliance selection** on the event page. After qualifications, the board starts with FIRST’s
-official rankings. The publisher checks that all ranks are unique and every team’s match count agrees with
-its non-surrogate appearances. Rankings that arrive later can load on the next catalog refresh. An active
+official rankings. The browser checks that all ranks are unique and every team’s match count agrees with
+its non-surrogate appearances. Rankings can arrive on a live results or catalog refresh. An active
 invitation or recorded pick keeps its original order until you reset the board.
 
 If official rankings are unavailable, the baseline supplies a calculated order from completed matches.
@@ -59,37 +55,46 @@ npm ci
 npm run dev
 ```
 
-Open the local address printed by Vite. The default event has synthetic team numbers, model coefficients and
-published progress, visibly labeled as demonstration data. It is not a calibrated prediction of a real event.
-The root Python environment needs the existing project dependencies. Use Node.js 22.18 or later.
+Open the address printed by Vite. The demo is a synthetic 12-team qualifier before scheduling.
+Use Node.js 22.18 or later.
 
-## Publish forecast inputs
+## Publish season data
 
-The publisher reads event metadata and rosters from FIRST and validates prepared snapshots from local disk.
-By default it reads `var/worker-forecast/<season>-<event-code>/snapshot.json`. Use `--snapshots` to select a
-different directory. The local assembler writes this format before any simulation step. See the
-[local assembly instructions](../worker/README.md). The publication label records model assumptions and
-historical cutoffs.
+Run from the repository root with FIRST credentials in the warehouse environment. Replace the
+sample DECODE coefficients with fitted models for meaningful predictions.
 
 ```powershell
-uv run python frontend/publish.py 2025 --region USPA --label "Historical replay · demo models, uniform priors, no advancement assumptions"
+uv run python frontend/publish.py 2025 --region USPA --models frontend/demo-models.json --label "Demo coefficients · Pennsylvania history"
 ```
 
-Each regional catalog points to content-addressed input JSON and engine archives. Event JSON contains the
-snapshot and team names. Events without a prepared snapshot remain listed with unavailable inputs.
-The index maps season/region catalogs and event codes so direct event URLs can find the right region.
-Re-exporting identical inputs preserves the event URL and timestamp. A failed roster check or invalid
-snapshot preserves the previous catalog. Repeat `--region` to publish several regions.
+The publisher reads the matching TOML rule pack from `warehouse/rule_packs/`. The model file contains
+`season`, `models` (score, RP curves, tiebreaker shares, pick and award models) and a positive
+`ridge_lambda`. Supply optional `previous_norm` and `second_norm` maps of team numbers to prior-season
+normalized ratings, and an optional `scale` with `season`, `mu`, `sigma` and `rows`. Without these maps,
+teams have no prior-season carryover. The engine uses the measured initial scale for a known season
+or a provisional scale from past seasons. Fitting and normalization stay offline.
+
+To work offline, add `--archive var/worker-season/2025`. Each event JSON needs FIRST `event`, `teams`,
+`schedule` and `scores` payloads. A separate `<code>-scores.json` also works. Include `alliances`
+(number, captain and picks), `playoff_schedule`, `playoff_scores`, `rankings`, `awards` and `advancement`
+to include those stages. Use one starting-year season per directory.
+
+Repeat `--region` in one invocation to include cross-region history. Each catalog references the
+season settings, engine and event files by content hash. The browser replays earlier rated events
+in start-date and event-code order. It carries forward ratings, prior partners, judged awards and
+known advancement destinations within that history. Missing events can affect forecasts.
+Advancement probabilities require a published slot count.
+
+IndexedDB stores each earlier event's contribution under a key that includes the engine, settings
+and all preceding event hashes. Corrections invalidate the affected event and everything after it.
+If browser storage is unavailable, the browser replays directly from the published records.
 
 ## Automatic static publication
 
-`canali-frontend` serves the app and `canali-data` serves the catalog, input snapshots, and engines. Browser
-reads use static assets without invoking a computation Worker or D1. To publish updated local snapshots,
-run the publisher with FIRST and Cloudflare deployment credentials:
-
-```powershell
-uv run python frontend/publish.py 2025 --region USPA --label "Historical replay · demo models, uniform priors, no advancement assumptions" --watch --deploy --interval-s 60
-```
+`canali-frontend` serves the app. `canali-data` serves the catalogs, records, models and engine.
+Add `--deploy` to publish. Refresh this archive after competitions and corrections so future events
+include their history. The separate live poller handles the active event. A full archive refresh reads
+every selected event, so avoid running it every minute against FIRST.
 
 The publisher coalesces changes across regions into one data deployment and skips unchanged cycles.
 `--deploy` alone runs one cycle. `--watch` alone refreshes `public/generated/` for local use. Keep the staging
@@ -101,23 +106,9 @@ one minute up to 30 minutes by default, with jitter. It honors longer configured
 `Retry-After` hints. The next permitted attempt is saved in `var/forecast-publication/retry.json` across
 restarts. A successful cycle clears the cooldown. The FIRST client also retains its bounded request retries.
 
-The browser revalidates its regional catalog every 60 seconds while visible and when returning to the tab.
-An event page offers **Load update** when the catalog points to a new snapshot. Reloading runs a fresh
-baseline for the new inputs. Until then, the current baseline and custom results stay tied to their snapshot.
-
-## Prepare a standalone demonstration
-
-The exporter accepts a frozen snapshot such as the one produced by `worker/assemble_forecast.py`. From
-the repository root:
-
-```powershell
-uv run python frontend/prepare.py --snapshot var/worker-forecast/2025-USNJCMPPKWY/snapshot.json --name "Parkway Division" --label "Historical replay · sample model coefficients"
-```
-
-The exporter validates the snapshot, clears its local season-revision dependency, and bundles the simulator
-and rule-pack modules. The index, catalog, snapshot and engine are written to the ignored
-`public/generated/` directory. Rebuild after changing inputs or Python code. The archive hash ties a snapshot
-to the corresponding simulator.
+Visible event pages recheck the regional catalog every minute. Changes to the engine, models,
+earlier records or current results trigger a fresh calculation. An active custom run or edited
+team strengths defer replacement until **Load update** reloads the page.
 
 Engine packaging writes a deterministic, uncompressed `engine-<hash>.tar`. Cloudflare's static `_headers` rule sets
 `Content-Encoding: br` and `Content-Type: application/x-tar`, causing Cloudflare to apply HTTP Brotli compression.
@@ -132,9 +123,7 @@ The public deployment is [canali-frontend.mjhanson.workers.dev](https://canali-f
 
 The [FTC-only Worker preview](#ftc-only-worker-preview) has a separate Wrangler configuration.
 
-For a new installation, publish data with `frontend/publish.py --deploy` and use the resulting data URL.
-For an upgrade from published forecasts, deploy the browser baseline first. It can read the snapshots in
-older event JSON. Then publish the input-only catalogs. Build and deploy the application from `frontend/`:
+Publish the new raw-data catalogs and app together. Old snapshot catalogs are incompatible. Build and deploy the application from `frontend/`:
 
 ```powershell
 npm ci
@@ -152,7 +141,7 @@ the data deployment returns 404 for missing files, without an HTML fallback. Wit
 and standalone builds use `public/generated/` on the same origin.
 
 The deployment is named `canali-frontend`; it has no request handler, backend binding, D1 binding or credentials.
-Each data deployment publishes its catalogs, snapshots and browser engine files together so their references stay
+Each data deployment publishes its catalogs, raw records and browser engine files together so their references stay
 consistent, independently of application deployments. Forecast inputs are public. Keep FIRST and Cloudflare
 credentials in the publisher's environment and the poller secrets.
 
@@ -175,8 +164,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/ftc/2025/events'
 ```
 
 Use a second terminal for the HTTP request. For a hosted preview, set those two values as Wrangler secrets for
-the preview configuration. The browser baseline runs from a prepared snapshot. Applying live FIRST updates
-to the snapshot requires the score breakdowns and rating inputs used by the simulator.
+the preview configuration. This diagnostic gateway is independent of the static results feed.
 
 Cloudflare Workers Free allows 100,000 script requests per day and 10 ms of CPU per request. Static assets
 served without invoking the script are free and unlimited. One FTC endpoint polled once per minute for eight
@@ -185,49 +173,75 @@ would use about 100,000 daily requests across just 70 tabs. Measure hosted gatew
 putting live refresh on by default. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 [Static Assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
 
-## Live qualification results from R2
+## Live event results from static assets
 
-`ftc-poller.wrangler.toml` runs a scheduled Worker once per minute for one configured `FTC_EVENT` in
-`season/event-code` format. It reads FIRST's qualification hybrid schedule using the `FTC_USERNAME` and
-`FTC_TOKEN` Worker secrets. Browsers read the resulting public JSON directly from the bucket, bypassing
-the Worker request path.
+Once a minute the scheduled Worker (`canali-ftc-poller`) reads the configured event's polling windows
+from `canali-data` through the `CATALOG` service binding. It contacts FIRST only inside a window.
+The publisher uses FIRST's start and end dates and venue time zone to generate one window per day.
+Polling starts 30 minutes before the first scheduled qualification or at 8 a.m. when no start time
+is available. It runs until 7 p.m. or the last scheduled qualification start, whichever is later,
+plus 30 minutes for corrections. These times are estimates. The poller cannot detect early finishes
+or late playoff extensions. Republish the catalog if FIRST changes dates or times.
 
-Under the event prefix, `manifest.json` gives the scheduled match numbers, the available match numbers,
-and any corrections. The first result is stored at `qual/<number>.json`. A corrected result is written to
-`qual/revisions/<number>-<sha256>.json`. The Worker writes match files before updating the manifest.
-The corrections map records the current revision or `null` for a withdrawn result. If FIRST restores the
-original score record, its correction entry is removed. If a match is removed entirely, it disappears from
-the manifest. Unchanged polls preserve the current objects.
+During each active minute the poller checks FIRST's qualification schedule.
+If matches are scheduled, it also reads the roster, rankings, seated alliances, selection log,
+playoff schedule, score breakdowns, awards and advancement data. It spaces requests at least half a second apart. A missing or empty qualification
+schedule, a failed request or invalid data leaves the previous publication intact. A 204 or 404
+for a later stage means that section is empty.
 
-The browser reads `manifest.json` on every refresh and fetches new or corrected results in bounded
-batches. While the tab is visible, it refreshes every minute when results change and backs off to two
-and then four minutes after repeated unchanged refreshes. Completed qualifications check the manifest
-every five minutes. Returning to the tab triggers an immediate refresh. The live results appear on the
-event page. The baseline simulation uses the prepared snapshot.
+The poller compares the combined scoreboard with the file on the assets-only site (`canali-results`)
+through the `RESULTS` service binding. A change triggers a
+[direct upload](https://developers.cloudflare.com/workers/static-assets/direct-upload/)
+and deployment. A failed publication is retried on the next poll if the data still differs.
 
-To host the preview:
+The browser reads `/<season>/<event-code>/manifest.json` once per refresh. The file permits public
+cross-origin reads with a 15-second cache lifetime. Expand a section under **FIRST results** to see
+qualification scores, team rankings and records, alliance captains and picks, selection history,
+or playoff teams and scores. Playoff matches are identified by series and match number.
 
-1. Enable R2 in Cloudflare and create the Standard bucket named in `ftc-poller.wrangler.toml`.
-   Attach a public custom hostname and allow the frontend origin to issue cross-origin GETs.
-   For a functional preview without a custom hostname, enable the bucket's development `r2.dev` URL.
-   The development URL supports direct reads but does not support Cloudflare CDN caching.
-   [Public bucket setup](https://developers.cloudflare.com/r2/buckets/public-buckets/)
-   [R2 CORS setup](https://developers.cloudflare.com/r2/buckets/cors/)
-2. If using a custom hostname, make `/qual/` JSON paths eligible for caching and honor the objects'
-   immutable cache headers for successful responses. Keep 404 responses uncached so clients can retry
-   an advertised result if a read fails. The manifest uses a 15-second browser cache lifetime. Avoid
-   a longer edge TTL for it.
-   [Cache by status code](https://developers.cloudflare.com/cache/how-to/configure-cache-status-code/)
-3. Put the two FIRST secrets in the ignored `.dev.vars` file and set `FTC_EVENT` to an event in the frontend
-   catalog. Deploy from this directory with
-   `node ../worker/node_modules/wrangler/bin/wrangler.js deploy --config ftc-poller.wrangler.toml --secrets-file .dev.vars`.
-   Remove the cron trigger when finished testing a historical event.
-4. Set `VITE_FTC_MATCH_ORIGIN` to the bucket's public HTTPS origin, set the publication origin as usual,
-   and build the frontend. Every event page on that build reads from the bucket automatically.
+Verified final rankings can set the captain order when they match the forecast roster. Published
+selections leave the user's board intact. Once the full field is seated, the simulator fixes those
+alliances and any decided playoff games. A live correction rebuilds the event from its pre-event
+ratings. If breakdowns lag scores, the page reports the error and keeps the last valid forecast
+until the next change.
+The browser reads the latest file on page load and when returning to a tab. During competition
+windows it refreshes every minute while results change, then backs off to two and four minutes
+when results stay the same. Between days it waits until the next window.
 
-Verify that the browser fetches no match files before results are available and that the manifest updates
-after a revised result. A hosted test should measure the poller's CPU usage against
-the Workers Free limit. Qualification results are the current test scope.
+**Use a dedicated results site.** Each deployment replaces the entire site's file list. Changing
+`FTC_EVENT` replaces the previous event on the next successful publication. Keep a single publisher
+for this site. Never point it at the app or forecast data deployment.
+
+### Local checks
+
+With the frontend and Worker npm dependencies installed, run these commands from `frontend/`.
+The tests simulate FIRST, the results binding and Cloudflare's upload and deployment responses.
+Neither the tests nor the dry runs need deployment secrets.
+
+```powershell
+node --experimental-strip-types --test tests/live-results.test.ts
+node ../worker/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config results.wrangler.toml
+node ../worker/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config ftc-poller.wrangler.toml
+```
+
+### Hosted trial
+
+1. Create the empty results site once with
+   `node ../worker/node_modules/wrangler/bin/wrangler.js deploy --config results.wrangler.toml`.
+   Running this again resets the site to the bootstrap file.
+2. Publish the catalog to `canali-data` first. Check that `/generated/polling/<season>/<event-code>.json`
+   contains a nonempty list of UTC millisecond pairs. Set `FTC_EVENT` in `ftc-poller.wrangler.toml` to
+   that event in `season/event-code` format. In the ignored
+   `.dev.vars.static` file, set `FTC_USERNAME`, `FTC_TOKEN`, `CF_ACCOUNT_ID` and `CF_RESULTS_TOKEN`.
+   Use a dedicated Cloudflare API token with Workers Scripts Write permission for the target account.
+   Keep these values out of the public build.
+3. Deploy the scheduled publisher with
+   `node ../worker/node_modules/wrangler/bin/wrangler.js deploy --config ftc-poller.wrangler.toml --secrets-file .dev.vars.static`.
+4. Set `VITE_FTC_MATCH_ORIGIN` to the HTTPS origin of `canali-results` when building the frontend.
+   Verify the first publication, cross-origin reads, and that unchanged polls create no new versions.
+   Measure propagation delay and CPU on changed polls against the
+   [Workers Free limits](https://developers.cloudflare.com/workers/platform/limits/).
+   Remove the cron trigger after the trial.
 
 ## Custom simulations
 
@@ -240,7 +254,7 @@ unadjusted team ratings remain fixed. The caller chooses
 particular convergence tolerance. The random seed stays fixed to support comparisons.
 
 "Improve individual components" adds 0–100 predicted points, including decimals, to selected scoring components after the team's
-overall percentage adjustment. It can improve a component whose published rating is zero. Component changes accumulate
+overall percentage adjustment. It can improve a component whose baseline rating is zero. Component changes accumulate
 across teams and are included in resets, labels and shared links. They affect the existing score, RP and award models;
 the models are not refitted. Qualification tiebreaker components still use the score model's season-wide proportions.
 
@@ -292,7 +306,7 @@ rank distributions or rating histories.
 
 For DECODE events with a published schedule, the autonomous LEAVE panel compares an entered current success rate
 with an improved rate for one team. Both rates are assumptions supplied by the visitor; current reliability is not
-inferred from EPA. This panel uses published team strengths independently of the generic component adjustments.
+inferred from EPA. This panel uses baseline team strengths independently of the generic component adjustments.
 It reports expected added points per remaining appearance, paired average qualification ranks and their difference's
 Monte Carlo standard error. Remaining matches are sorted by Movement RP probability gain and show alliance points,
 Movement RP probability and total RP, including win/tie points. Surrogate appearances are marked and excluded from
@@ -339,8 +353,6 @@ after cancellation, and a narrow viewport. Partner tests check reserved teams an
 checkpoint continuation, candidate-order invariance and invalid requests. Browser verification also covers component
 and partner link round trips and comparison results against the native helper.
 After packaging changes, also compare browser results with the native result for an identical snapshot and seed.
-Route tests distinguish season, event and unknown URLs. Publication tests check deterministic engine bundles,
-matching rosters, missing snapshots and preservation of the existing catalog on failure. D1 export
-tests reject obsolete inputs, engines and season dependencies, and withhold unfinished snapshots.
-Publication tests cover unchanged exports, deployment deduplication, retry after failure, exclusive publisher locking
-and static-only hosting configuration. Browser helper tests cover cache modes and changed or withdrawn snapshot URLs.
+Route tests distinguish season, event and unknown URLs. Publication tests check raw records, deterministic engine bundles, unchanged exports,
+deployment retries, publisher locking and static hosting. Replay tests cover cached history,
+corrections, playoff ratings, selection and advancement.

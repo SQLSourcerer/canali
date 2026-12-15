@@ -7,7 +7,6 @@ import json
 import runpy
 import sys
 import tempfile
-from datetime import UTC, datetime
 from pathlib import Path
 from tarfile import TarFile, TarInfo
 
@@ -55,19 +54,30 @@ def build_engine(output=OUTPUT):
     sys.path.insert(0, str(REPO / "worker" / "src"))
     buffer = io.BytesIO()
     with TarFile(fileobj=buffer, mode="w") as bundle:
-        for package in ("sim", "warehouse"):
+        for package in ("sim", "warehouse", "epa", "pridge"):
             for name in ("__init__.py", *prepared["MODULES"][package]):
                 source = REPO / package / "src" / package / name
                 data = source.read_bytes()
                 member = TarInfo(f"{package}/{name}")
                 member.size = len(data)
                 bundle.addfile(member, io.BytesIO(data))
-        for name in ("snapshot.py", "forecast.py"):
+        for name in (
+            "snapshot.py",
+            "forecast.py",
+            "assemble.py",
+            "season.py",
+            "playoff_input.py",
+            "components.py",
+            "compute.py",
+            "first_event.py",
+            "engine_version.py",
+            "forecast_store.py",
+        ):
             data = (REPO / "worker" / "src" / name).read_bytes()
             member = TarInfo(name)
             member.size = len(data)
             bundle.addfile(member, io.BytesIO(data))
-        for name in ("partner_comparison.py", "auto_leave.py"):
+        for name in ("partner_comparison.py", "auto_leave.py", "browser_season.py"):
             data = (ROOT / name).read_bytes()
             member = TarInfo(name)
             member.size = len(data)
@@ -84,72 +94,48 @@ def build_engine(output=OUTPUT):
     return engine
 
 
-def publish_event(metadata, snapshot, engine, *, output=OUTPUT, previous=None):
-    source_hash = hashlib.sha256(snapshot.model_dump_json().encode()).hexdigest()
-    if previous and previous.get("source_snapshot_sha256") == source_hash and previous.get("official_order"):
-        # A temporary rankings outage should not remove verified standings for these exact inputs.
-        metadata = {**metadata, "official_order": metadata.get("official_order", previous["official_order"])}
-    frozen = snapshot.model_copy(update={"season_prior": None})
-    document = {
-        **metadata,
-        **engine,
-        "source_revision": None,
-        "source_snapshot_sha256": source_hash,
-        "snapshot": frozen.model_dump(mode="json"),
-    }
-    if previous and {k: v for k, v in previous.items() if k != "published_at"} == document:
-        document["published_at"] = previous["published_at"]
-    else:
-        document["published_at"] = datetime.now(UTC).isoformat()
-    data = json.dumps(document, allow_nan=False).encode()
-    filename = f"event-{hashlib.sha256(data).hexdigest()}.json"
-    (output / filename).write_bytes(data)
-    return {
-        **metadata,
-        "forecast_url": f"/generated/{filename}",
-        "status": "complete",
-        "published_at": document["published_at"],
-        "source_revision": document["source_revision"],
-        "played": sum(frozen.progress.played) if frozen.progress else 0,
-        "scheduled": len(frozen.schedule.stations) if frozen.schedule else None,
-    }
+def asset(output, kind, document):
+    data = json.dumps(document, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
+    filename = f"{kind}-{hashlib.sha256(data).hexdigest()}.json"
+    path = output / filename
+    if not path.exists():
+        path.write_bytes(data)
+    return f"/generated/{filename}"
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", type=Path, help="Defaults to the synthetic fixture")
+    from publish import export_catalog
+
+    parser = argparse.ArgumentParser(description="Build an offline demonstration from synthetic FIRST records")
     parser.add_argument("--name", default="Sample qualifier")
     parser.add_argument("--label", default="Synthetic demonstration · sample teams and model coefficients")
     args = parser.parse_args()
-    engine = build_engine()
-    from snapshot import EventSnapshot
-
-    path = args.snapshot or REPO / "worker" / "fixtures" / "forecast.json"
-    snapshot = EventSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
-    metadata = {
+    event = {
         "code": "DEMO",
-        "season": snapshot.rule_pack.season,
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "regionCode": "USPA",
+        "type": 2,
+        "typeName": "Qualifier",
         "name": args.name,
-        "label": args.label,
-        "date_start": None,
-        "date_end": None,
-        "city": "",
-        "venue": "",
-        "type": "Demonstration",
-        "source_url": None,
-        "teams": {str(team): f"Team {team}" for team in snapshot.field.predicted},
+        "dateStart": "2025-12-01",
     }
-    event = publish_event(metadata, snapshot, engine)
-    write_catalog(
-        {
-            "season": snapshot.rule_pack.season,
-            "region": "USPA",
-            "region_name": "Pennsylvania",
-            "published_at": datetime.now(UTC).isoformat(),
-            "events": [event],
-        },
+    source = {
+        "event": event,
+        "teams": {"teams": [{"teamNumber": t, "nameShort": f"Team {t}"} for t in range(1, 13)]},
+        "schedule": {"schedule": []},
+        "scores": {"matchScores": []},
+    }
+    export_catalog(
+        [event],
+        2025,
+        region="USPA",
+        label=args.label,
+        first=None,
+        models=ROOT / "demo-models.json",
+        engine=build_engine(),
+        sources={"DEMO": source},
     )
-    print(f"Published forecast inputs for {args.name}: {len(snapshot.field.predicted)} teams")
+    sys.stdout.write(f"Published synthetic event records for {args.name}\n")
 
 
 if __name__ == "__main__":

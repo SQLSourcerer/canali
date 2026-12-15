@@ -2,6 +2,7 @@
 
 import upcomingMatchesPython from "../upcoming_matches.py?raw";
 import pickAvailabilityPython from "../pick_availability.py?raw";
+import { assembleEvent } from "./replay";
 
 // Kept separate from the page bundle; Python and numerical packages load on demand.
 const RUNTIME = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/";
@@ -46,6 +47,12 @@ self.onmessage = async ({ data }) => {
   busy = true;
   try {
     runtime ??= await initialize(data.engineUrl, data.engineHash);
+    if (data.replay) {
+      const result = await assembleEvent(runtime, data.replay, data.source,
+        message => self.postMessage({ kind: "loading", message }));
+      self.postMessage({ kind: "assembled", result });
+      return;
+    }
     runtime.globals.set("snapshot_json", JSON.stringify(data.snapshot));
     runtime.runPython(
       "snapshot = EventSnapshot.model_validate_json(snapshot_json)\ncheckpoint = None",

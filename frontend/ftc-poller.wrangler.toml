@@ -10,6 +10,10 @@ FTC_EVENT = "2025/USPAHAQ1"
 [triggers]
 crons = ["* * * * *"]
 
-[[r2_buckets]]
-binding = "MATCHES"
-bucket_name = "canali-ftc-matches"
+[[services]]
+binding = "RESULTS"
+service = "canali-results"
+
+[[services]]
+binding = "CATALOG"
+service = "canali-data"

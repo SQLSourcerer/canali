@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import type { Scoreboard } from "./live-results";
+  import { priorEvents, replayChanged } from "./replay";
   import EventPage from "./EventPage.svelte";
   import LiveResults from "./LiveResults.svelte";
   import SeasonPage from "./SeasonPage.svelte";
@@ -19,6 +21,84 @@
   let catalog = $state<Catalog | null>(null);
   let listing = $state<EventListing | null>(null);
   let event = $state<PublishedEvent | null>(null);
+  let activeWorker = $state.raw<Worker | null>(null);
+  let assembling: Worker | null = null;
+  let live: Scoreboard | null = null;
+  let generation = 0;
+  let progress = $state("");
+  let assemblyError = $state("");
+  let editing = $state(false);
+
+  async function calculate() {
+    if (!listing || !catalog?.replay || (!listing.forecast_url && !(live?.source && listing.event_id))) return;
+    const selected = listing;
+    const replay = catalog.replay;
+    const version = ++generation;
+    assembling?.terminate();
+    assembling = null;
+    progress = "Loading competition records…";
+    assemblyError = "";
+    const fail = (message: string) => {
+      if (version !== generation) return;
+      progress = "";
+      assemblyError = message;
+      assembling?.terminate();
+      assembling = null;
+    };
+    try {
+      const source = live?.source ? {
+        ...live.source, rankings: live.rankings, alliances: live.alliances,
+        event: { code: selected.code, eventId: selected.event_id, typeName: selected.type, dateStart: selected.date_start },
+      } : await readPublication<{ event: { code: string } }>(selected.forecast_url!);
+      if (version !== generation) return;
+      if (source.event.code !== selected.code) throw new Error("Event records do not match the catalog.");
+      const worker = new Worker(new URL("./simulation.worker.ts", import.meta.url), { type: "module" });
+      assembling = worker;
+      const absolute = (path: string) => new URL(publicationUrl(path), location.href).href;
+      const engineUrl = absolute(replay.engine_url);
+      worker.onerror = () => fail("The ratings worker stopped. Try again on a device with more memory.");
+      worker.onmessage = ({ data }) => {
+        if (version !== generation) return;
+        if (data.kind === "loading") progress = data.message;
+        if (data.kind === "error") fail(data.message);
+        if (data.kind !== "assembled") return;
+        progress = "";
+        assembling = null;
+        const result = data.result;
+        if (event && event.source_snapshot_sha256 === result.source_snapshot_sha256 && event.engine_sha256 === replay.engine_sha256) {
+          event.official_order = result.official_order;
+          worker.terminate();
+          return;
+        }
+        if (event && editing) {
+          updateAvailable = true;
+          worker.terminate();
+          return;
+        }
+        activeWorker = worker;
+        event = {
+          ...selected, ...result, engine_url: engineUrl, engine_sha256: replay.engine_sha256,
+          published_at: new Date().toISOString(), source_revision: null,
+        };
+        updateAvailable = false;
+      };
+      worker.postMessage({
+        engineUrl, engineHash: replay.engine_sha256, source,
+        replay: {
+          engine_sha256: replay.engine_sha256,
+          settings_url: absolute(replay.settings_url),
+          history: priorEvents(replay, selected).map(row => ({ ...row, url: absolute(row.url) })),
+        },
+      });
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function receiveResults(next: Scoreboard) {
+    live = next;
+    void calculate();
+  }
   let ready = $state(false);
   let error = $state("");
   let notFound = $state(false);
@@ -52,15 +132,7 @@
       }
       if (selected === "season") return;
       listing = selected;
-      if (selected.forecast_url) {
-        const published = await readPublication<PublishedEvent>(selected.forecast_url, controller.signal);
-        if (
-          published.code !== selected.code ||
-          published.season !== selected.season
-        )
-          throw new Error("The published event does not match this URL.");
-        event = { ...published, engine_url: publicationUrl(published.engine_url) };
-      }
+      void calculate();
     }
     async function refresh() {
       if (!catalogUrl || checking || document.visibilityState === "hidden") return;
@@ -71,17 +143,14 @@
           throw new Error("The published catalog does not match this region.");
         const selected = routeFor(location.pathname, next);
         if (listing) {
-          updateAvailable = forecastChanged(listing, selected === "season" ? null : selected);
-          // Rankings may arrive after the final match. Keep the loaded model and any draft intact.
-          if (event && selected && selected !== "season" && selected.official_order) {
-            const order = selected.official_order;
-            const field = event.snapshot.field.predicted;
-            if (order.length === Object.keys(field).length && new Set(order).size === order.length &&
-                order.every(team => Object.hasOwn(field, team))) {
-              event.official_order = order;
-            }
+          if (!selected || selected === "season" || !next.replay || !catalog.replay) {
+            updateAvailable = true;
+          } else if (forecastChanged(listing, selected) || replayChanged(catalog.replay, next.replay, selected)) {
+            listing = selected;
+            catalog = next;
+            if (listing.forecast_url || live?.source) void calculate();
+            else updateAvailable = true;
           }
-          if (!event && selected && selected !== "season" && !selected.forecast_url) listing = selected;
         } else if (selected === "season") {
           catalog = next;
         } else if (selected) {
@@ -104,6 +173,8 @@
       })
       .finally(() => (ready = true));
     return () => {
+      generation++;
+      assembling?.terminate();
       controller.abort();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
@@ -132,11 +203,19 @@
   <span class="header-caption">FIRST TECH CHALLENGE</span>
 </header>
 {#if listing && matchOrigin}
-  <LiveResults origin={matchOrigin} season={listing.season} code={listing.code} />
+  <LiveResults origin={matchOrigin} season={listing.season} code={listing.code} windows={listing.poll_windows} onResults={receiveResults} />
+{/if}
+{#if progress}
+  <aside class="publication-update" role="status">{progress}</aside>
+{:else if assemblyError}
+  <aside class="publication-update" role="alert">
+    <span>{event ? "Forecast still uses earlier results. " : ""}{assemblyError}</span>
+    <button onclick={calculate}>Retry</button>
+  </aside>
 {/if}
 {#if updateAvailable}
   <aside class="publication-update" role="status">
-    <span>An updated publication is available.{#if event}{" "}Your current scenario is unchanged.{/if}</span>
+    <span>Updated results are available.{#if event}{" "}Your current scenario is unchanged.{/if}</span>
     <button onclick={() => location.reload()}>Load update</button>
   </aside>
 {/if}
@@ -158,8 +237,13 @@
     <h1>This event isn’t in the published season.</h1>
     <a href={seasonUrl}>Browse events →</a>
   </main>
-{:else if event}
-  <EventPage {event} region={catalog.region} regionName={catalog.region_name} />
+{:else if event && activeWorker}
+  {#key activeWorker}
+    <EventPage {event} initialWorker={activeWorker} onEditing={value => editing = value}
+      region={catalog.region} regionName={catalog.region_name} />
+  {/key}
+{:else if listing && (progress || assemblyError)}
+  <main class="empty" aria-busy={!!progress}><h1>{listing.name}</h1></main>
 {:else if listing}
   <main class="empty">
     <p class="eyebrow">{listing.type} / {formatDate(listing.date_start)}</p>

@@ -43,6 +43,8 @@ export type Snapshot = {
   [key: string]: unknown;
 };
 export type EventListing = {
+  event_id?: string | null;
+  poll_windows?: [number, number][];
   code: string;
   season: number;
   name: string;
@@ -61,6 +63,7 @@ export type EventListing = {
   official_order?: string[];
 };
 export type Catalog = {
+  replay?: import("./replay").Replay;
   season: number;
   region: string;
   region_name: string;
@@ -75,6 +78,7 @@ export type PublishedEvent = Omit<
   teams: Record<string, string>;
   source_revision: number | null;
   source_snapshot_sha256: string;
+  pridge?: Record<string, number>;
   engine_url: string;
   engine_sha256: string;
   snapshot: Snapshot;

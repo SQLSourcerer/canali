@@ -94,7 +94,8 @@ def publisher(tmp_path, monkeypatch):
     monkeypatch.setattr(publish, "prepare_site", lambda *_: tmp_path / "site/generated")
     monkeypatch.setattr(publish, "build_engine", lambda *_: {})
     args = SimpleNamespace(
-        snapshots=tmp_path / "snapshots",
+        archive=None,
+        models=tmp_path / "models.json",
         season=2025,
         region=["USPA", "USNJ"],
         label="Test",

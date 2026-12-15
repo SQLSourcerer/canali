@@ -3,78 +3,109 @@ type Match = {
   scoreRedFinal: number;
   scoreBlueFinal: number;
 };
-type Result = { revision: string; match: Match };
-const digest = /^[0-9a-f]{64}$/;
-const parallelReads = 6;
 
-export function qualificationRefreshDelay(quietPolls: number, complete: boolean) {
-  if (complete) return 300_000;
+type Ranking = {
+  rank: number;
+  teamNumber: number;
+  matchesPlayed: number;
+  wins: number | null;
+  losses: number | null;
+  ties: number | null;
+};
+
+type Playoff = {
+  series: number;
+  matchNumber: number;
+  level: "PLAYOFF" | "SEMIFINAL" | "FINAL";
+  red: number[];
+  blue: number[];
+  scoreRedFinal: number | null;
+  scoreBlueFinal: number | null;
+};
+
+export type Scoreboard = {
+  source?: Record<string, unknown>;
+  matches: number[];
+  scores: Match[];
+  rankings: Ranking[];
+  rankingsFinal: boolean;
+  alliances: { number: number; captain: number | null; picks: number[] }[];
+  selections: { index: number; team: number; result: "CAPTAIN" | "ACCEPT" | "DECLINE" | "REMOVE" }[];
+  playoffs: Playoff[];
+};
+
+const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
+const teams = (ids: number[]) => Array.isArray(ids) && ids.every(positive) && new Set(ids).size === ids.length;
+
+export function compareGames(a: Playoff, b: Playoff) {
+  return a.series - b.series || a.matchNumber - b.matchNumber;
+}
+
+// Apply the same checks before replacing the public file and before displaying it.
+export function validateScoreboard(data: Scoreboard) {
+  const { matches, scores, rankings, rankingsFinal, alliances, selections, playoffs } = data;
+  if (!teams(matches) || !matches.length || matches.some((id, i) => i > 0 && id <= matches[i - 1])) {
+    throw new Error("Invalid live qualification schedule.");
+  }
+  const scheduled = new Set(matches);
+  if (!Array.isArray(scores) || scores.some((match, i) =>
+    !scheduled.has(match?.matchNumber) || !Number.isFinite(match.scoreRedFinal) ||
+    !Number.isFinite(match.scoreBlueFinal) || (i > 0 && match.matchNumber <= scores[i - 1].matchNumber))) {
+    throw new Error("Invalid live qualification scores.");
+  }
+  if (!Array.isArray(rankings) || !teams(rankings.map(r => r.teamNumber)) ||
+      rankings.some((r, i) => !positive(r.rank) || (i > 0 && r.rank < rankings[i - 1].rank) ||
+        !count(r.matchesPlayed) || [r.wins, r.losses, r.ties].some(n => n !== null && !count(n))) ||
+      typeof rankingsFinal !== "boolean" || (rankingsFinal && (!rankings.length ||
+        scores.length !== matches.length || rankings.some((r, i) => r.rank !== i + 1)))) {
+    throw new Error("Invalid FIRST rankings.");
+  }
+  if (!Array.isArray(alliances) || alliances.some((a, i) =>
+    !positive(a.number) || (i > 0 && a.number <= alliances[i - 1].number) ||
+    (a.captain !== null && !positive(a.captain)) || !teams(a.picks)) ||
+    !teams(alliances.flatMap(a => a.captain === null ? a.picks : [a.captain, ...a.picks]))) {
+    throw new Error("Invalid FIRST alliances.");
+  }
+  if (!Array.isArray(selections) || selections.some((s, i) =>
+    !count(s.index) || (i > 0 && s.index <= selections[i - 1].index) || !positive(s.team) ||
+    !["CAPTAIN", "ACCEPT", "DECLINE", "REMOVE"].includes(s.result))) {
+    throw new Error("Invalid FIRST selection log.");
+  }
+  if (!Array.isArray(playoffs) || playoffs.some((game, i) =>
+    !positive(game.series) || !positive(game.matchNumber) || (i > 0 && compareGames(game, playoffs[i - 1]) <= 0) ||
+    !["PLAYOFF", "SEMIFINAL", "FINAL"].includes(game.level) ||
+    !Array.isArray(game.red) || !Array.isArray(game.blue) || !teams([...game.red, ...game.blue]) ||
+    !(game.scoreRedFinal === null && game.scoreBlueFinal === null) &&
+    !(Number.isFinite(game.scoreRedFinal) && Number.isFinite(game.scoreBlueFinal)))) {
+    throw new Error("Invalid FIRST playoff schedule.");
+  }
+}
+
+export function refreshDelay(quietPolls: number) {
   return 60_000 * 2 ** Math.min(Math.max(quietPolls - 1, 0), 2);
 }
 
-export function liveQualifications(origin: string, season: number, code: string, fetcher = fetch) {
-  const prefix = new URL(`/${season}/${encodeURIComponent(code)}/`, origin);
-  let results = new Map<number, Result>();
+export function nextRefresh(windows: [number, number][], now: number, quietPolls: number) {
+  for (const [start, stop] of windows) {
+    if (now < start) return Math.min(start - now, 2_147_483_647);
+    if (now < stop) return refreshDelay(quietPolls);
+  }
+  return null;
+}
+
+export function liveResults(origin: string, season: number, code: string, fetcher = fetch) {
+  const url = new URL(`/${season}/${encodeURIComponent(code)}/manifest.json`, origin);
   let loaded = false;
 
-  async function request(path: string, signal?: AbortSignal) {
-    return fetcher(new URL(path, prefix), { signal, credentials: "omit" });
-  }
-
   return async function refresh(signal?: AbortSignal) {
-    const manifest = await request("manifest.json", signal);
-    if (manifest.status === 404 && !loaded) return null;
-    if (!manifest.ok) throw new Error("Could not read the live qualification manifest.");
-    const revision = await manifest.text();
-    const { matches: ids, available, corrections } = JSON.parse(revision) as {
-      matches: number[];
-      available: number[];
-      corrections: Record<string, string | null>;
-    };
-    if (!Array.isArray(ids) || ids.some((id) => !Number.isSafeInteger(id) || id < 1) ||
-        new Set(ids).size !== ids.length) {
-      throw new Error("Invalid live qualification schedule.");
-    }
-    if (!Array.isArray(available) || new Set(available).size !== available.length ||
-        available.some((id) => !ids.includes(id)) ||
-        !corrections || typeof corrections !== "object" || Array.isArray(corrections)) {
-      throw new Error("Invalid live qualification manifest.");
-    }
-    const next = new Map<number, Result>();
-    const requested: number[] = [];
-    for (const id of available) {
-      const correction = corrections[id];
-      if (correction !== undefined && (typeof correction !== "string" || !digest.test(correction))) {
-        throw new Error("Invalid qualification result revision.");
-      }
-      const previous = results.get(id);
-      if (previous?.revision === (correction ?? "first")) next.set(id, previous);
-      else requested.push(id);
-    }
-    for (let start = 0; start < requested.length; start += parallelReads) {
-      await Promise.all(requested.slice(start, start + parallelReads).map(async (id) => {
-        const correction = corrections[id];
-        const path = correction ? `qual/revisions/${id}-${correction}.json` : `qual/${id}.json`;
-        const response = await request(path, signal);
-        if (!response.ok) throw new Error(`Could not read qualification match ${id}.`);
-        const match = await response.json() as Match;
-        if (match.matchNumber !== id || !Number.isFinite(match.scoreRedFinal) ||
-            !Number.isFinite(match.scoreBlueFinal)) {
-          throw new Error(`Invalid result for qualification match ${id}.`);
-        }
-        next.set(id, { revision: correction ?? "first", match });
-      }));
-    }
+    const response = await fetcher(url, { signal, credentials: "omit" });
+    if (response.status === 404 && !loaded) return null;
+    if (!response.ok) throw new Error("Could not read the live event scoreboard.");
+    const revision = await response.text();
+    const data: Scoreboard = JSON.parse(revision);
+    validateScoreboard(data);
     loaded = true;
-    results = next;
-    return {
-      scheduled: ids.length,
-      complete: ids.every((id) => results.has(id) || corrections[id] === null),
-      revision,
-      matches: ids.flatMap((id) => {
-        const result = results.get(id);
-        return result ? [result.match] : [];
-      }),
-    };
+    return { ...data, revision };
   };
 }

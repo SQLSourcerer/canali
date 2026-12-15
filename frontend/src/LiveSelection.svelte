@@ -185,7 +185,7 @@
           <p>No invitations recorded yet.</p>
         {/each}
         <p>Record each response here as it happens. Picks stay in this tab and update the board immediately.</p>
-        <p>Pair points add published scoring projections before penalties. The decline estimate assumes each captain takes the highest-scoring eligible team. Consider fit, reliability and bracket position separately.</p>
+        <p>Pair points add projected scores before penalties. The decline estimate assumes each captain takes the highest-scoring eligible team. Consider fit, reliability and bracket position separately.</p>
         {#if event.official_order && board.order.slice(0, needed).some((team, i) => team !== event.official_order?.[i])}
           <p>FIRST’s rankings differ from this board. Reset to use the official order.</p>
         {/if}

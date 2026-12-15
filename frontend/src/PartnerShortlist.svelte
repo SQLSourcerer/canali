@@ -106,7 +106,7 @@
   </div>
 </div>
 <p class="partner-intro">
-  Pair points add your team’s and the candidate’s published scoring projections before penalties.
+  Pair points add your team’s and the candidate’s projected scores before penalties.
   Availability is for your first pick and accounts for both earlier captains and their picks.
 </p>
 {#if seed > 1 && error}

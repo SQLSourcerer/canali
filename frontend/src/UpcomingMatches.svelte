@@ -77,7 +77,7 @@
       <h2 id="upcoming-title">Upcoming qualification matches</h2>
       {#if matches?.length}
         <p class="match-note">
-          Win odds use the published team ratings. Points show each team’s projected
+          Win odds use the baseline team ratings. Points show each team’s projected
           scoring contribution before penalties.
         </p>
       {/if}

@@ -1,108 +1,188 @@
 import { fetchFirst } from "./ftc-gateway.js";
+import { compareGames, validateScoreboard } from "./src/live-results.ts";
 
-const json = { contentType: "application/json" };
-const current = { ...json, cacheControl: "public, max-age=15" };
-const immutable = { ...json, cacheControl: "public, max-age=31536000, immutable" };
-const create = { etagDoesNotMatch: "*" };
-const encoder = new TextEncoder();
+// This dedicated site contains exactly one event. Each PUT replaces the whole site.
+const resultsScript = "/scripts/canali-results";
+const headers = "/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=15\n";
 
-async function revision(document) {
-  const hash = await crypto.subtle.digest("SHA-256", encoder.encode(document));
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function readMatches(source) {
-  if (!Array.isArray(source.schedule) || !source.schedule.length) {
-    throw new Error("FIRST returned an empty or invalid qualification schedule.");
-  }
-  const matches = new Map();
-  for (const row of source.schedule) {
+function scoreboard(schedule, standings, seated, log, bracket) {
+  const matches = [];
+  const scores = [];
+  const appearances = new Map();
+  for (const row of schedule) {
     const { matchNumber, tournamentLevel, scoreRedFinal, scoreBlueFinal } = row;
     const completed = Number.isFinite(scoreRedFinal) && Number.isFinite(scoreBlueFinal);
     const pending = scoreRedFinal === null && scoreBlueFinal === null;
-    if (!Number.isSafeInteger(matchNumber) || matchNumber < 1 || matches.has(matchNumber) ||
-        !["QUALIFICATION", "QUAL", "QUALS"].includes(tournamentLevel) ||
+    if (!["QUALIFICATION", "QUAL", "QUALS"].includes(tournamentLevel) ||
         (!completed && !pending) || !Array.isArray(row.teams)) {
       throw new Error("FIRST returned an invalid qualification match.");
     }
-    matches.set(matchNumber, completed ? JSON.stringify(row) : null);
-  }
-  return matches;
-}
-
-async function updatePointer(bucket, key, previous, body) {
-  const written = await bucket.put(key, body, {
-    httpMetadata: current,
-    onlyIf: previous ? { etagMatches: previous.etag } : create,
-  });
-  if (!written) throw new Error("Another FTC poll updated the event.");
-}
-
-export async function publishQualifications(bucket, prefix, loadSource) {
-  const manifestKey = `${prefix}/manifest.json`;
-  const matchPrefix = `${prefix}/qual/`;
-  const prior = await bucket.get(manifestKey);
-  const bases = new Map();
-  let cursor;
-  do {
-    const page = await bucket.list({ prefix: matchPrefix, delimiter: "/", include: ["customMetadata"], cursor });
-    for (const object of page.objects) bases.set(object.key, object.customMetadata?.revision);
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  const [oldManifest, source] = await Promise.all([prior?.text(), loadSource()]);
-  if (source === null || (Array.isArray(source.schedule) && !source.schedule.length)) return;
-  const matches = readMatches(source);
-  const ids = [...matches.keys()].sort((a, b) => a - b);
-  const oldCorrections = oldManifest ? JSON.parse(oldManifest).corrections : {};
-  const corrections = {};
-  const available = [];
-  for (const number of ids) {
-    const body = matches.get(number);
-    const key = `${matchPrefix}${number}.json`;
-    const original = bases.get(key);
-    if (body === null) {
-      if (original) corrections[number] = null;
-      continue;
+    matches.push(matchNumber);
+    for (const { teamNumber, surrogate } of row.teams) {
+      appearances.set(teamNumber, (appearances.get(teamNumber) ?? 0) + (surrogate ? 0 : 1));
     }
-    available.push(number);
-    const digest = await revision(body);
-    if (!original) {
-      const written = await bucket.put(key, body, {
-        httpMetadata: immutable,
-        customMetadata: { revision: digest },
-        onlyIf: create,
-      });
-      if (!written) throw new Error("Another FTC poll published the first result.");
-    } else if (digest !== original) {
-      if (digest !== oldCorrections[number]) {
-        await bucket.put(`${matchPrefix}revisions/${number}-${digest}.json`, body, {
-          httpMetadata: immutable,
-          onlyIf: create,
-        });
-      }
-      corrections[number] = digest;
-    }
+    if (completed) scores.push({ matchNumber, scoreRedFinal, scoreBlueFinal });
   }
-  const manifest = JSON.stringify({ matches: ids, available, corrections });
-  if (manifest !== oldManifest) await updatePointer(bucket, manifestKey, prior, manifest);
+  matches.sort((a, b) => a - b);
+  scores.sort((a, b) => a.matchNumber - b.matchNumber);
+  const rankings = standings.map(({ rank, teamNumber, matchesPlayed, wins, losses, ties }) => ({
+    rank, teamNumber, matchesPlayed, wins: wins ?? null, losses: losses ?? null, ties: ties ?? null,
+  })).sort((a, b) => a.rank - b.rank || a.teamNumber - b.teamNumber);
+  const rankingsFinal = scores.length === matches.length && rankings.length > 0 &&
+    rankings.length === appearances.size && rankings.every((r, i) =>
+      r.rank === i + 1 && r.matchesPlayed === appearances.get(r.teamNumber));
+  const alliances = seated.map(row => ({
+    number: row.number,
+    captain: row.captain?.teamNumber ?? null,
+    picks: [row.round1, row.round2, row.round3].flatMap(slot => slot?.teamNumber == null ? [] : [slot.teamNumber]),
+  })).sort((a, b) => a.number - b.number);
+  const selections = log.map(({ index, team, result }, position) => ({
+    index: index ?? position, team, result: result.trim().toUpperCase(),
+  })).sort((a, b) => a.index - b.index);
+  const playoffs = bracket.map(row => {
+    const side = color => row.teams.filter(slot => slot.station.startsWith(color) && slot.teamNumber != null)
+      .sort((a, b) => a.station < b.station ? -1 : 1).map(slot => slot.teamNumber);
+    return {
+      series: row.series, matchNumber: row.matchNumber, level: row.tournamentLevel,
+      red: side("Red"), blue: side("Blue"), scoreRedFinal: row.scoreRedFinal, scoreBlueFinal: row.scoreBlueFinal,
+    };
+  }).sort(compareGames);
+  const data = { matches, scores, rankings, rankingsFinal, alliances, selections, playoffs };
+  validateScoreboard(data);
+  return data;
 }
 
-export async function pollQualifications(env) {
+function scheduleRows(rows) {
+  return rows.map(({ matchNumber, tournamentLevel, series, scoreRedFinal, scoreBlueFinal, scoreRedFoul, scoreBlueFoul, teams }) => ({
+    matchNumber, tournamentLevel, series, scoreRedFinal, scoreBlueFinal, scoreRedFoul, scoreBlueFoul,
+    teams: teams.map(({ station, teamNumber, surrogate, noShow, dq }) => ({ station, teamNumber, surrogate, noShow, dq }))
+      .sort((a, b) => String(a.station).localeCompare(String(b.station))),
+  })).sort((a, b) => (a.series ?? 0) - (b.series ?? 0) || a.matchNumber - b.matchNumber);
+}
+
+async function deploy(env, path, body) {
+  const root = `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/workers`;
+  async function api(endpoint, data, token = env.CF_RESULTS_TOKEN, method = "POST") {
+    const response = await fetch(root + endpoint, {
+      method,
+      redirect: "manual",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(typeof data === "string" && { "Content-Type": "application/json" }),
+      },
+      body: data,
+    });
+    if (!response.ok) throw new Error(`Cloudflare ${endpoint} returned ${response.status}.`);
+    const reply = await response.json();
+    if (!reply.success || !reply.result) throw new Error(`Cloudflare ${endpoint} failed.`);
+    return reply.result;
+  }
+
+  const bytes = new TextEncoder().encode(body);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hash = Array.from(new Uint8Array(digest, 0, 16), b => b.toString(16).padStart(2, "0")).join("");
+  const manifest = { [path]: { hash, size: bytes.length } };
+  const session = await api(resultsScript + "/assets-upload-session", JSON.stringify({ manifest }));
+  if (!session.jwt || !Array.isArray(session.buckets)) throw new Error("Invalid asset upload session.");
+  let completion = session.jwt;
+  if (session.buckets.length) {
+    if (session.buckets.length !== 1 || session.buckets[0].length !== 1 || session.buckets[0][0] !== hash) {
+      throw new Error("Unexpected asset upload request.");
+    }
+    const files = new FormData();
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    files.set(hash, new Blob([btoa(binary)], { type: "application/json" }), hash);
+    const upload = await api("/assets/upload?base64=true", files, session.jwt);
+    if (!upload.jwt) throw new Error("Missing asset completion token.");
+    completion = upload.jwt;
+  }
+
+  const script = new FormData();
+  script.set("metadata", JSON.stringify({
+    compatibility_date: "2026-10-19",
+    assets: { jwt: completion, config: { not_found_handling: "none", _headers: headers } },
+  }));
+  await api(resultsScript, script, env.CF_RESULTS_TOKEN, "PUT");
+}
+
+async function readFirst(path, env) {
+  const response = await fetchFirst(path, env);
+  if (response.status === 404 || response.status === 204) return null;
+  if (!response.ok) throw new Error(`FIRST ${path} returned ${response.status}.`);
+  const body = await response.text();
+  return body.trim() ? JSON.parse(body) : null;
+}
+
+function collection(source, key) {
+  if (source === null || (typeof source === "object" && !Object.keys(source).length)) return [];
+  const rows = source[key] ?? source[key[0].toUpperCase() + key.slice(1)];
+  if (!Array.isArray(rows)) throw new Error(`Invalid FIRST ${key}.`);
+  return rows;
+}
+
+export async function publishStaticResults(env, pause = () => new Promise(resolve => setTimeout(resolve, 500))) {
+  if (!/^[a-f0-9]{32}$/i.test(env.CF_ACCOUNT_ID ?? "") || !env.CF_RESULTS_TOKEN) {
+    throw new Error("Set CF_ACCOUNT_ID and CF_RESULTS_TOKEN for the results publisher.");
+  }
   const target = /^(\d{4})\/([A-Za-z0-9_-]{1,50})$/.exec(env.FTC_EVENT ?? "");
   if (!target || !env.FTC_USERNAME || !env.FTC_TOKEN) {
     throw new Error("Set FTC_EVENT, FTC_USERNAME and FTC_TOKEN for the FTC poller.");
   }
   const [, season, code] = target;
-  await publishQualifications(env.MATCHES, `${season}/${code}`, async () => {
-    const response = await fetchFirst(`/${season}/schedule/${code}/qual/hybrid`, env);
-    if (response.status === 404 || response.status === 204) return null;
-    if (!response.ok) throw new Error(`FIRST qualification schedule returned ${response.status}.`);
-    return response.json();
-  });
+  const schedule = collection(await readFirst(`/${season}/schedule/${code}/qual/hybrid`, env), "schedule");
+  if (!schedule.length) return;
+  async function next(path, key) {
+    await pause();
+    const source = await readFirst(`/${season}/${path}`, env);
+    return key ? collection(source, key) : source;
+  }
+  const rankings = await next(`rankings/${code}`, "rankings");
+  const alliances = await next(`alliances/${code}`, "alliances");
+  const selections = await next(`alliances/${code}/selection`, "selections");
+  const playoffs = await next(`schedule/${code}/playoff/hybrid`, "schedule");
+  const data = scoreboard(schedule, rankings, alliances, selections, playoffs);
+  const teams = [];
+  for (let page = 1; ; page++) {
+    const roster = await next(`teams?eventCode=${code}&page=${page}`);
+    for (const { teamNumber, nameShort, city, rookieYear } of collection(roster, "teams")) {
+      teams.push({ teamNumber, nameShort, city, rookieYear });
+    }
+    if (page >= (roster?.pageTotal ?? 1)) break;
+    if (page >= 10) throw new Error("Unexpected FIRST roster pagination.");
+  }
+  data.source = {
+    teams: { teams: teams.sort((a, b) => a.teamNumber - b.teamNumber) },
+    schedule: { schedule: scheduleRows(schedule) },
+    scores: { matchScores: data.scores.length ? await next(`scores/${code}/qual`, "matchScores") : [] },
+    playoff_schedule: { schedule: scheduleRows(playoffs) },
+    playoff_scores: { matchScores: data.playoffs.some(g => g.scoreRedFinal !== null)
+      ? await next(`scores/${code}/playoff`, "matchScores") : [] },
+    awards: (await next(`awards/${code}`, "awards")).map(({ awardId, teamNumber, series }) => ({ awardId, teamNumber, series })),
+    advancement: Number(season) >= 2025 ? await next(`advancement/${code}`) : null,
+    advancement_points: Number(season) >= 2025 ? await next(`advancement/${code}/points`) : null,
+  };
+  const body = JSON.stringify(data);
+  const path = `/${season}/${code}/manifest.json`;
+  const previous = await env.RESULTS.fetch("https://results.internal" + path);
+  if (previous.status === 200) {
+    if (await previous.text() === body) return;
+  } else if (previous.status !== 404) {
+    throw new Error(`Could not check published results (${previous.status}).`);
+  }
+  await deploy(env, path, body);
 }
 
 export default {
-  scheduled(_controller, env) {
-    return pollQualifications(env);
+  async scheduled(controller, env) {
+    if (!/^\d{4}\/[A-Za-z0-9_-]{1,50}$/.test(env.FTC_EVENT ?? "")) throw new Error("Invalid FTC_EVENT.");
+    const response = await env.CATALOG.fetch(`https://catalog.internal/generated/polling/${env.FTC_EVENT}.json`);
+    if (!response.ok) throw new Error(`Missing poll schedule for ${env.FTC_EVENT}.`);
+    const windows = await response.json();
+    if (!windows.length) throw new Error("No polling windows. Check the event dates and time zone.");
+    const now = controller.scheduledTime;
+    if (windows.some(([start, stop]) => start <= now && now < stop)) await publishStaticResults(env);
   },
 };
