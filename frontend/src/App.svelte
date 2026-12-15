@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Scoreboard } from "./live-results";
-  import { priorEvents, replayChanged } from "./replay";
+  import { includeResults, priorEvents, replayChanged } from "./replay";
   import EventPage from "./EventPage.svelte";
   import LiveResults from "./LiveResults.svelte";
   import SeasonPage from "./SeasonPage.svelte";
@@ -87,7 +87,7 @@
         replay: {
           engine_sha256: replay.engine_sha256,
           settings_url: absolute(replay.settings_url),
-          history: priorEvents(replay, selected).map(row => ({ ...row, url: absolute(row.url) })),
+          history: priorEvents(replay, selected).map(row => ({ ...$state.snapshot(row), url: absolute(row.url) })),
         },
       });
     } catch (e) {
@@ -114,6 +114,16 @@
     let timer: number | undefined;
     let checking = false;
     let catalogUrl: string | null = null;
+    async function readCatalog(url: string) {
+      const current = await readPublication<Catalog>(url, controller.signal);
+      if (matchOrigin) {
+        const response = await fetch(new URL(`/${current.season}/index.json`, matchOrigin),
+          { credentials: "omit", signal: controller.signal });
+        if (!response.ok) throw new Error("Could not load the season results index.");
+        includeResults(current, await response.json(), matchOrigin);
+      }
+      return current;
+    }
     async function load() {
       index = await readPublication<PublicationIndex>(INDEX_URL, controller.signal);
       const region = catalogForRoute(location.pathname, index);
@@ -122,7 +132,7 @@
         return;
       }
       catalogUrl = region.catalog_url;
-      catalog = await readPublication<Catalog>(catalogUrl, controller.signal);
+      catalog = await readCatalog(catalogUrl);
       if (catalog.season !== region.season || catalog.region !== region.region)
         throw new Error("The published catalog does not match this region.");
       const selected = routeFor(location.pathname, catalog!);
@@ -138,7 +148,7 @@
       if (!catalogUrl || checking || document.visibilityState === "hidden") return;
       checking = true;
       try {
-        const next = await readPublication<Catalog>(catalogUrl, controller.signal);
+        const next = await readCatalog(catalogUrl);
         if (next.season !== catalog?.season || next.region !== catalog.region)
           throw new Error("The published catalog does not match this region.");
         const selected = routeFor(location.pathname, next);
@@ -202,7 +212,7 @@
   </nav>
   <span class="header-caption">FIRST TECH CHALLENGE</span>
 </header>
-{#if listing && matchOrigin}
+{#if listing?.event_id && matchOrigin}
   <LiveResults origin={matchOrigin} season={listing.season} code={listing.code} windows={listing.poll_windows} onResults={receiveResults} />
 {/if}
 {#if progress}

@@ -5,7 +5,8 @@ workers_dev = false
 preview_urls = false
 
 [vars]
-FTC_EVENT = "2025/USPAHAQ1"
+FTC_SEASON = "2026"
+FTC_REGION = "USPA"
 
 [triggers]
 crons = ["* * * * *"]

@@ -88,7 +88,7 @@
           <span class="eyebrow">{event.type}</span>
           <h3>{event.name}</h3>
           <p>{event.city}{event.venue ? ` · ${event.venue}` : ""}</p>
-          {#if event.forecast_url}<p class="forecast-cutoff">
+          {#if event.status === "complete"}<p class="forecast-cutoff">
               {event.label} · {event.played} of {event.scheduled ?? "?"} qualification
               matches included
             </p>{/if}

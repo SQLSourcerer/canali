@@ -1,11 +1,35 @@
-import type { EventListing } from "./model.ts";
+import type { Catalog, EventListing } from "./model.ts";
 
 export type Replay = {
   settings_url: string;
   engine_url: string;
   engine_sha256: string;
-  history: { key: string; url: string }[];
+  history: { key: string; url: string; event?: { code: string; dateStart: string; eventId: string; typeName: string } }[];
 };
+
+type ResultsIndex = Record<string, { hash: string; played: number; scheduled: number }>;
+
+export function includeResults(catalog: Catalog, index: ResultsIndex, origin: string) {
+  if (!catalog.replay) return;
+  const history = new Map(catalog.replay.history.map(item => [item.key, item]));
+  for (const entry of catalog.events) {
+    const record = index[entry.code];
+    if (!record || !entry.event_id || !entry.date_start || !/^[a-f0-9]{32}$/.test(record.hash)) continue;
+    entry.played = record.played;
+    entry.scheduled = record.scheduled;
+    entry.status = "complete";
+    const key = `${entry.date_start}:${entry.code}`;
+    if (!record.played) {
+      history.delete(key);
+      continue;
+    }
+    history.set(key, {
+      key, url: new URL(`/${entry.season}/${entry.code}/manifest.json?v=${record.hash}`, origin).href,
+      event: { code: entry.code, dateStart: entry.date_start, eventId: entry.event_id, typeName: entry.type },
+    });
+  }
+  catalog.replay.history = [...history.values()].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
 
 export function priorEvents(replay: Replay, event: EventListing) {
   const key = `${event.date_start}:${event.code}`;
@@ -59,7 +83,12 @@ export async function assembleEvent(py: any, replay: Replay, source: unknown, no
       prefix = await cacheKey(prefix, item.key, item.url);
       let delta = db && await cached(db, prefix).catch(() => undefined);
       if (!delta) {
-        py.globals.set("source_json", await read(item.url));
+        let raw = await read(item.url);
+        if (item.event) {
+          const { source, rankings, alliances } = JSON.parse(raw);
+          raw = JSON.stringify({ ...source, event: item.event, rankings, alliances });
+        }
+        py.globals.set("source_json", raw);
         delta = py.runPython("json.dumps(season.delta(json.loads(source_json)), allow_nan=False)") as string;
         if (db) await cached(db, prefix, delta).catch(() => undefined);
       }

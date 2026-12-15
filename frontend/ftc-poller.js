@@ -1,7 +1,7 @@
 import { fetchFirst } from "./ftc-gateway.js";
 import { compareGames, validateScoreboard } from "./src/live-results.ts";
 
-// This dedicated site contains exactly one event. Each PUT replaces the whole site.
+// Each PUT replaces the whole site, so include the other scoreboards in every deployment.
 const resultsScript = "/scripts/canali-results";
 const headers = "/*\n  Access-Control-Allow-Origin: *\n  Cache-Control: public, max-age=15\n";
 
@@ -60,7 +60,14 @@ function scheduleRows(rows) {
   })).sort((a, b) => (a.series ?? 0) - (b.series ?? 0) || a.matchNumber - b.matchNumber);
 }
 
-async function deploy(env, path, body) {
+export async function assetMetadata(body) {
+  const bytes = new TextEncoder().encode(body);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hash = Array.from(new Uint8Array(digest, 0, 16), b => b.toString(16).padStart(2, "0")).join("");
+  return { hash, size: bytes.length };
+}
+
+async function deploy(env, manifest, changed) {
   const root = `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/workers`;
   async function api(endpoint, data, token = env.CF_RESULTS_TOKEN, method = "POST") {
     const response = await fetch(root + endpoint, {
@@ -78,27 +85,32 @@ async function deploy(env, path, body) {
     return reply.result;
   }
 
-  const bytes = new TextEncoder().encode(body);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const hash = Array.from(new Uint8Array(digest, 0, 16), b => b.toString(16).padStart(2, "0")).join("");
-  const manifest = { [path]: { hash, size: bytes.length } };
   const session = await api(resultsScript + "/assets-upload-session", JSON.stringify({ manifest }));
   if (!session.jwt || !Array.isArray(session.buckets)) throw new Error("Invalid asset upload session.");
   let completion = session.jwt;
-  if (session.buckets.length) {
-    if (session.buckets.length !== 1 || session.buckets[0].length !== 1 || session.buckets[0][0] !== hash) {
-      throw new Error("Unexpected asset upload request.");
-    }
+  for (const bucket of session.buckets) {
     const files = new FormData();
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    for (const hash of bucket) {
+      const path = Object.keys(manifest).find(key => manifest[key].hash === hash);
+      if (!path) throw new Error("Unexpected asset upload request.");
+      let body = changed[path];
+      if (body === undefined) {
+        const old = await env.RESULTS.fetch("https://results.internal" + path);
+        if (!old.ok) throw new Error("Could not retain " + path);
+        body = await old.text();
+        if ((await assetMetadata(body)).hash !== hash) throw new Error("Results changed during upload.");
+      }
+      const bytes = new TextEncoder().encode(body);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      }
+      files.set(hash, new Blob([btoa(binary)], { type: "application/json" }), hash);
     }
-    files.set(hash, new Blob([btoa(binary)], { type: "application/json" }), hash);
     const upload = await api("/assets/upload?base64=true", files, session.jwt);
-    if (!upload.jwt) throw new Error("Missing asset completion token.");
     completion = upload.jwt;
   }
+  if (!completion) throw new Error("Missing asset completion token.");
 
   const script = new FormData();
   script.set("metadata", JSON.stringify({
@@ -123,15 +135,8 @@ function collection(source, key) {
   return rows;
 }
 
-export async function publishStaticResults(env, pause = () => new Promise(resolve => setTimeout(resolve, 500))) {
-  if (!/^[a-f0-9]{32}$/i.test(env.CF_ACCOUNT_ID ?? "") || !env.CF_RESULTS_TOKEN) {
-    throw new Error("Set CF_ACCOUNT_ID and CF_RESULTS_TOKEN for the results publisher.");
-  }
-  const target = /^(\d{4})\/([A-Za-z0-9_-]{1,50})$/.exec(env.FTC_EVENT ?? "");
-  if (!target || !env.FTC_USERNAME || !env.FTC_TOKEN) {
-    throw new Error("Set FTC_EVENT, FTC_USERNAME and FTC_TOKEN for the FTC poller.");
-  }
-  const [, season, code] = target;
+export async function fetchScoreboard(env, code, pause = () => new Promise(resolve => setTimeout(resolve, 500))) {
+  const season = env.FTC_SEASON;
   const schedule = collection(await readFirst(`/${season}/schedule/${code}/qual/hybrid`, env), "schedule");
   if (!schedule.length) return;
   async function next(path, key) {
@@ -164,25 +169,47 @@ export async function publishStaticResults(env, pause = () => new Promise(resolv
     advancement: Number(season) >= 2025 ? await next(`advancement/${code}`) : null,
     advancement_points: Number(season) >= 2025 ? await next(`advancement/${code}/points`) : null,
   };
-  const body = JSON.stringify(data);
-  const path = `/${season}/${code}/manifest.json`;
-  const previous = await env.RESULTS.fetch("https://results.internal" + path);
-  if (previous.status === 200) {
-    if (await previous.text() === body) return;
-  } else if (previous.status !== 404) {
-    throw new Error(`Could not check published results (${previous.status}).`);
+  return data;
+}
+
+export async function publishStaticResults(env, code, pause) {
+  if (!/^[a-f0-9]{32}$/i.test(env.CF_ACCOUNT_ID ?? "") || !env.CF_RESULTS_TOKEN) {
+    throw new Error("Set CF_ACCOUNT_ID and CF_RESULTS_TOKEN for the results publisher.");
   }
-  await deploy(env, path, body);
+  const season = env.FTC_SEASON;
+  if (!/^\d{4}$/.test(season) || !/^[A-Za-z0-9_-]{1,50}$/.test(code) || !env.FTC_USERNAME || !env.FTC_TOKEN) {
+    throw new Error("Invalid season, event code or FIRST credentials.");
+  }
+  const data = await fetchScoreboard(env, code, pause);
+  if (!data) return;
+  const body = JSON.stringify(data);
+  const indexPath = `/${season}/index.json`;
+  const path = `/${season}/${code}/manifest.json`;
+  const previous = await env.RESULTS.fetch("https://results.internal" + indexPath);
+  if (!previous.ok) throw new Error("Missing season results index.");
+  const index = await previous.json();
+  const asset = await assetMetadata(body);
+  if (index[code]?.hash === asset.hash) return;
+  index[code] = { ...asset, played: data.scores.length, scheduled: data.matches.length };
+  const summary = JSON.stringify(index);
+  const manifest = { [indexPath]: await assetMetadata(summary) };
+  for (const [event, { hash, size }] of Object.entries(index)) {
+    if (!/^[A-Za-z0-9_-]{1,50}$/.test(event)) throw new Error("Invalid event in results index.");
+    manifest[`/${season}/${event}/manifest.json`] = { hash, size };
+  }
+  await deploy(env, manifest, { [indexPath]: summary, [path]: body });
 }
 
 export default {
   async scheduled(controller, env) {
-    if (!/^\d{4}\/[A-Za-z0-9_-]{1,50}$/.test(env.FTC_EVENT ?? "")) throw new Error("Invalid FTC_EVENT.");
-    const response = await env.CATALOG.fetch(`https://catalog.internal/generated/polling/${env.FTC_EVENT}.json`);
-    if (!response.ok) throw new Error(`Missing poll schedule for ${env.FTC_EVENT}.`);
-    const windows = await response.json();
-    if (!windows.length) throw new Error("No polling windows. Check the event dates and time zone.");
+    const { FTC_SEASON: season, FTC_REGION: region } = env;
+    if (!/^\d{4}$/.test(season) || !/^[A-Z0-9]+$/.test(region)) throw new Error("Invalid season or region.");
+    const response = await env.CATALOG.fetch(`https://catalog.internal/generated/catalogs/${season}/${region}.json`);
+    if (!response.ok) throw new Error("Missing regional catalog.");
+    const { events } = await response.json();
     const now = controller.scheduledTime;
-    if (windows.some(([start, stop]) => start <= now && now < stop)) await publishStaticResults(env);
+    const active = events.filter(e => e.event_id && e.poll_windows.some(([start, stop]) => start <= now && now < stop));
+    // Rotate overlapping windows so only one writer updates the results site per tick.
+    if (active.length) await publishStaticResults(env, active[Math.floor(now / 60_000) % active.length].code);
   },
 };

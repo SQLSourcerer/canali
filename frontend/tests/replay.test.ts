@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cacheKey, priorEvents, replayChanged } from "../src/replay.ts";
-import type { EventListing } from "../src/model.ts";
+import { cacheKey, includeResults, priorEvents, replayChanged } from "../src/replay.ts";
+import type { Catalog, EventListing } from "../src/model.ts";
 
 const event = { date_start: "2025-12-01", code: "C" } as EventListing;
 const replay = {
@@ -9,6 +9,20 @@ const replay = {
   history: ["2025-11-01:A", "2025-12-01:B", "2025-12-01:C", "2025-12-02:D"]
     .map(key => ({ key, url: "/" + key })),
 };
+
+test("published results replace archived history and invalidate later ratings", () => {
+  const catalog = { replay: structuredClone(replay), events: [
+    { season: 2025, date_start: "2025-11-01", code: "A", event_id: "id", type: "Qualifier" },
+  ] } as Catalog;
+  const hash = "a".repeat(32);
+  includeResults(catalog, { A: { hash, played: 3, scheduled: 8 } }, "https://results.example");
+  assert.equal(catalog.events[0].played, 3);
+  const history = priorEvents(catalog.replay!, event);
+  assert.equal(history.length, 2);
+  assert.equal(history[0].url, "https://results.example/2025/A/manifest.json?v=" + hash);
+  assert.equal(history[0].event?.eventId, "id");
+  assert.ok(replayChanged(replay, catalog.replay!, event));
+});
 
 test("replay excludes the selected event and future results", () => {
   assert.deepEqual(priorEvents(replay, event), replay.history.slice(0, 2));

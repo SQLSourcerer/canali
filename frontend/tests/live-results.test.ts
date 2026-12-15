@@ -6,7 +6,10 @@ import { liveResults, nextRefresh, refreshDelay } from "../src/live-results.ts";
 test("cron makes no upstream calls before, between or after competition windows", async t => {
   const windows: [number, number][] = [[100, 200], [400, 500]];
   const env = {
-    CATALOG: { fetch: async () => Response.json(windows) }, FTC_EVENT: "2025/USPAHAQ1",
+    CATALOG: { fetch: async () => Response.json({ events: [
+      { event_id: "id", code: "USPAHAQ1", poll_windows: windows },
+      { event_id: "next", code: "USPAHAQ2", poll_windows: [[600, 700]] },
+    ] }) }, FTC_SEASON: "2025", FTC_REGION: "USPA",
     FTC_USERNAME: "test", FTC_TOKEN: "test", CF_ACCOUNT_ID: "a".repeat(32), CF_RESULTS_TOKEN: "test",
   };
   const upstream = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
@@ -14,6 +17,8 @@ test("cron makes no upstream calls before, between or after competition windows"
   assert.equal(upstream.mock.callCount(), 0);
   for (const scheduledTime of [100, 199, 400, 499]) await poller.scheduled({ scheduledTime }, env);
   assert.equal(upstream.mock.callCount(), 4);
+  await poller.scheduled({ scheduledTime: 600 }, env);
+  assert.match(String(upstream.mock.calls[4].arguments[0]), /USPAHAQ2/);
   assert.equal(nextRefresh(windows, 300, 0), 100);
   assert.equal(nextRefresh(windows, 501, 0), null);
 });
@@ -32,6 +37,8 @@ test("static publication replaces the scoreboard and retries failed deployments"
   const feeds = new Map<string, object>();
   let published: string | undefined;
   let pending = "";
+  let summary = JSON.stringify({ OLD: { hash: "b".repeat(32), size: 10, played: 1, scheduled: 1 } });
+  let indexHash = "";
   let hash = "";
   let size = 0;
   let fail = false;
@@ -40,13 +47,14 @@ test("static publication replaces the scoreboard and retries failed deployments"
   let reads = 0;
   const assets = new Map<string, string>();
   const serve: typeof fetch = async input => {
+    if (new URL(String(input)).pathname === "/2025/index.json") return new Response(summary);
     assert.equal(new URL(String(input)).pathname, path);
     return published ? new Response(published) : new Response(null, { status: 404 });
   };
   const poll = () => publishStaticResults({
     CF_ACCOUNT_ID: account, CF_RESULTS_TOKEN: "deploy", FTC_USERNAME: "test", FTC_TOKEN: "test",
-    FTC_EVENT: "2025/USPAHAQ1", RESULTS: { fetch: serve },
-  }, async () => {});
+    FTC_SEASON: "2025", RESULTS: { fetch: serve },
+  }, "USPAHAQ1", async () => {});
   const refresh = liveResults("https://results.example", 2025, "USPAHAQ1", async input => {
     reads++;
     return serve(input);
@@ -67,14 +75,15 @@ test("static publication replaces the scoreboard and retries failed deployments"
       sessions++;
       assert.equal(auth, "Bearer deploy");
       const { manifest } = JSON.parse(String(opts.body));
-      assert.deepEqual(Object.keys(manifest), [path]);
+      assert.equal(manifest["/2025/OLD/manifest.json"].hash, "b".repeat(32));
+      indexHash = manifest["/2025/index.json"].hash;
       ({ hash, size } = manifest[path]);
       assert.match(hash, /^[0-9a-f]{32}$/);
       if (assets.has(hash)) {
         pending = assets.get(hash)!;
         return ok({ buckets: [], jwt: "complete" });
       }
-      return ok({ buckets: [[hash]], jwt: "upload" });
+      return ok({ buckets: [[hash, indexHash]], jwt: "upload" });
     }
     assert.ok(opts.body instanceof FormData);
     if (url === root + "/assets/upload?base64=true") {
@@ -87,6 +96,8 @@ test("static publication replaces the scoreboard and retries failed deployments"
       assert.equal(bytes.length, size);
       assert.ok(!pending.includes("excluded"));
       assets.set(hash, pending);
+      const index = opts.body.get(indexHash) as File;
+      assets.set(indexHash, Buffer.from(await index.text(), "base64").toString("utf8"));
       return ok({ jwt: "complete" });
     }
     assert.equal(url, site);
@@ -98,6 +109,7 @@ test("static publication replaces the scoreboard and retries failed deployments"
     assert.equal(metadata.main_module, undefined);
     if (fail) return new Response(null, { status: 503 });
     published = pending;
+    summary = assets.get(indexHash)!;
     return ok({});
   });
 

@@ -60,11 +60,12 @@ Use Node.js 22.18 or later.
 
 ## Publish season data
 
-Run from the repository root with FIRST credentials in the warehouse environment. Replace the
-sample DECODE coefficients with fitted models for meaningful predictions.
+Run from the repository root with FIRST credentials in the warehouse environment.
+The 2026–27 Pennsylvania BIOBUZZ forecast uses provisional scoring and ranking point models.
+Tiebreaker shares use the first three Pennsylvania qualifiers. Ratings start without prior-season carryover.
 
 ```powershell
-uv run python frontend/publish.py 2025 --region USPA --models frontend/demo-models.json --label "Demo coefficients · Pennsylvania history"
+uv run python frontend/publish.py 2026 --region USPA --models frontend/biobuzz-models.json --label "BIOBUZZ · Pennsylvania results · provisional models"
 ```
 
 The publisher reads the matching TOML rule pack from `warehouse/rule_packs/`. The model file contains
@@ -74,7 +75,7 @@ normalized ratings, and an optional `scale` with `season`, `mu`, `sigma` and `ro
 teams have no prior-season carryover. The engine uses the measured initial scale for a known season
 or a provisional scale from past seasons. Fitting and normalization stay offline.
 
-To work offline, add `--archive var/worker-season/2025`. Each event JSON needs FIRST `event`, `teams`,
+To work offline, add `--archive var/worker-season/2026`. Each event JSON needs FIRST `event`, `teams`,
 `schedule` and `scores` payloads. A separate `<code>-scores.json` also works. Include `alliances`
 (number, captain and picks), `playoff_schedule`, `playoff_scores`, `rankings`, `awards` and `advancement`
 to include those stages. Use one starting-year season per directory.
@@ -175,8 +176,9 @@ putting live refresh on by default. [Workers limits](https://developers.cloudfla
 
 ## Live event results from static assets
 
-Once a minute the scheduled Worker (`canali-ftc-poller`) reads the configured event's polling windows
-from `canali-data` through the `CATALOG` service binding. It contacts FIRST only inside a window.
+Once a minute the scheduled Worker (`canali-ftc-poller`) reads the regional calendar
+from `canali-data` through the `CATALOG` service binding. It contacts FIRST only inside a rated
+event's polling window. If windows overlap, the Worker rotates between events each minute.
 The publisher uses FIRST's start and end dates and venue time zone to generate one window per day.
 Polling starts 30 minutes before the first scheduled qualification or at 8 a.m. when no start time
 is available. It runs until 7 p.m. or the last scheduled qualification start, whichever is later,
@@ -208,9 +210,10 @@ The browser reads the latest file on page load and when returning to a tab. Duri
 windows it refreshes every minute while results change, then backs off to two and four minutes
 when results stay the same. Between days it waits until the next window.
 
-**Use a dedicated results site.** Each deployment replaces the entire site's file list. Changing
-`FTC_EVENT` replaces the previous event on the next successful publication. Keep a single publisher
-for this site. Never point it at the app or forecast data deployment.
+**Use a dedicated results site for one season.** Each deployment includes the season index
+(`/<season>/index.json`) and every scoreboard listed in it. The browser uses the index to include
+earlier results in later forecasts and invalidate cached ratings after corrections. Keep a single
+publisher for this site. Never point it at the app or forecast data deployment.
 
 ### Local checks
 
@@ -229,9 +232,10 @@ node ../worker/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config f
 1. Create the empty results site once with
    `node ../worker/node_modules/wrangler/bin/wrangler.js deploy --config results.wrangler.toml`.
    Running this again resets the site to the bootstrap file.
-2. Publish the catalog to `canali-data` first. Check that `/generated/polling/<season>/<event-code>.json`
-   contains a nonempty list of UTC millisecond pairs. Set `FTC_EVENT` in `ftc-poller.wrangler.toml` to
-   that event in `season/event-code` format. In the ignored
+2. Publish the catalog to `canali-data`. Set `FTC_SEASON` and `FTC_REGION` in `ftc-poller.wrangler.toml`
+   to match `/generated/catalogs/<season>/<region>.json`. Check that rated events have
+   `poll_windows` in UTC milliseconds and that the results site has an index for that season.
+   Start a new season with an empty JSON object in `results-bootstrap/<season>/index.json`. In the ignored
    `.dev.vars.static` file, set `FTC_USERNAME`, `FTC_TOKEN`, `CF_ACCOUNT_ID` and `CF_RESULTS_TOKEN`.
    Use a dedicated Cloudflare API token with Workers Scripts Write permission for the target account.
    Keep these values out of the public build.
